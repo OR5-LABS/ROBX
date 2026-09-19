@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# build_perf.sh — build & run the Garuda cycle-counting perf TB on a directed
+# program.  Usage: ./build_perf.sh [program_basename]   (default garuda_bench)
+set -euo pipefail
+cd "$(dirname "$0")"
+IVL="${IVERILOG:-iverilog}"; VVP="${VVP:-vvp}"
+G=shared/gandiva/rtl
+TC="${RISCV_TC:-$(dirname "$(command -v riscv-none-elf-gcc || echo /opt/riscv/bin/riscv-none-elf-gcc)")}"
+GCC="$TC/riscv-none-elf-gcc"; OBJCOPY="$TC/riscv-none-elf-objcopy"
+PROG="${1:-garuda_bench}"
+DEF="${2:-}"           # pass -DGARUDA_BPRED_OFF to disable the predictor
+mkdir -p sim programs/build
+
+"$GCC" -march=rv32im_zicsr -mabi=ilp32 -nostdlib -nostartfiles -Wl,--no-relax \
+  -T shared/sw/link.ld programs/$PROG.S -o programs/build/$PROG.elf
+"$OBJCOPY" -O binary -j .text programs/build/$PROG.elf programs/build/$PROG.bin
+python shared/sw/bin2hex.py programs/build/$PROG.bin programs/build/$PROG.hex >/dev/null
+
+"$IVL" -g2012 $DEF -I "$G" -I rtl -o sim/tb_garuda_perf \
+  "$G/gandiva_pkg.sv" "$G/gandiva_alu.sv" "$G/gandiva_regfile.sv" \
+  "$G/gandiva_muldiv.sv" "$G/gandiva_immgen.sv" "$G/gandiva_rvc.sv" \
+  rtl/garuda_core.sv rtl/garuda_soc.sv tb/tb_garuda_perf.sv 2>&1 | grep -viE "sorry|warning" || true
+
+"$VVP" sim/tb_garuda_perf +IMEM="$(pwd)/programs/build/$PROG.hex"
