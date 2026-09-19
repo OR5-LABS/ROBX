@@ -2,6 +2,7 @@
 # Build & run the Garuda64 (RV64IM) directed smoke under Icarus Verilog.
 set -euo pipefail
 cd "$(dirname "$0")"
+source tests/sim_check.sh
 IVL="${IVERILOG:-iverilog}"; VVP="${VVP:-vvp}"
 TC="${RISCV_TC:-$(dirname "$(command -v riscv-none-elf-gcc || echo /opt/riscv/bin/riscv-none-elf-gcc)")}"
 GCC="$TC/riscv-none-elf-gcc"; OBJCOPY="$TC/riscv-none-elf-objcopy"
@@ -14,9 +15,9 @@ mkdir -p sim programs/build
 python shared/sw/bin2hex.py programs/build/garuda64_smoke.bin programs/build/garuda64_smoke.hex
 
 echo "Building Garuda64 SoC (RV64 garuda64_core, XLEN=64)..."
-"$IVL" -g2012 -I rtl -o sim/tb_garuda64 \
-  rtl/garuda64_core.sv rtl/garuda64_soc.sv tb/tb_garuda64.sv 2>&1 \
-  | grep -viE "sorry|warning" || true
+ivl_build sim/tb_garuda64 -g2012 -I rtl \
+  rtl/garuda64_core.sv rtl/garuda64_soc.sv tb/tb_garuda64.sv
 
 echo "Running Garuda64 RV64 smoke..."
-"$VVP" sim/tb_garuda64 +IMEM="$(pwd)/programs/build/garuda64_smoke.hex"
+run_check '^\[TB\] PASS$' '\[TB\] (FAIL|TIMEOUT)|FATAL' \
+  "$VVP" -n sim/tb_garuda64 +IMEM="$(pwd)/programs/build/garuda64_smoke.hex"

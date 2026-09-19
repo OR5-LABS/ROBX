@@ -3,6 +3,7 @@
 # program.  Usage: ./build_perf.sh [program_basename]   (default garuda_bench)
 set -euo pipefail
 cd "$(dirname "$0")"
+source tests/sim_check.sh
 IVL="${IVERILOG:-iverilog}"; VVP="${VVP:-vvp}"
 G=shared/gandiva/rtl
 TC="${RISCV_TC:-$(dirname "$(command -v riscv-none-elf-gcc || echo /opt/riscv/bin/riscv-none-elf-gcc)")}"
@@ -16,9 +17,10 @@ mkdir -p sim programs/build
 "$OBJCOPY" -O binary -j .text programs/build/$PROG.elf programs/build/$PROG.bin
 python shared/sw/bin2hex.py programs/build/$PROG.bin programs/build/$PROG.hex >/dev/null
 
-"$IVL" -g2012 $DEF -I "$G" -I rtl -o sim/tb_garuda_perf \
+ivl_build sim/tb_garuda_perf -g2012 $DEF -I "$G" -I rtl \
   "$G/gandiva_pkg.sv" "$G/gandiva_alu.sv" "$G/gandiva_regfile.sv" \
   "$G/gandiva_muldiv.sv" "$G/gandiva_immgen.sv" "$G/gandiva_rvc.sv" \
-  rtl/garuda_core.sv rtl/garuda_soc.sv tb/tb_garuda_perf.sv 2>&1 | grep -viE "sorry|warning" || true
+  rtl/garuda_core.sv rtl/garuda_soc.sv tb/tb_garuda_perf.sv
 
-"$VVP" sim/tb_garuda_perf +IMEM="$(pwd)/programs/build/$PROG.hex"
+run_check '^\[PERF\] PASS$' '\[PERF\] (FAIL|TIMEOUT)|FATAL' \
+  "$VVP" -n sim/tb_garuda_perf +IMEM="$(pwd)/programs/build/$PROG.hex"

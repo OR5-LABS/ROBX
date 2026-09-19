@@ -2,5 +2,6 @@ build.sh 0 1 0
 build64.sh 0 1 0
 build_perf.sh 0 1 0
 build_rob.sh 0 1 0
-build_rvfi.sh 0 1 0
+build_rvfi.sh 0 2 0
 run_debug.sh 0 1 2
+run_isa.sh 0 115 0

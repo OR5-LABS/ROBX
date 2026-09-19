@@ -3,6 +3,7 @@
 # trap) under Icarus Verilog.
 set -euo pipefail
 cd "$(dirname "$0")"
+source tests/sim_check.sh
 IVL="${IVERILOG:-iverilog}"; VVP="${VVP:-vvp}"
 G=shared/gandiva/rtl
 TC="${RISCV_TC:-$(dirname "$(command -v riscv-none-elf-gcc || echo /opt/riscv/bin/riscv-none-elf-gcc)")}"
@@ -15,10 +16,11 @@ mkdir -p sim programs/build
 python shared/sw/bin2hex.py programs/build/garuda_rob.bin programs/build/garuda_rob.hex
 
 echo "Building Garuda ROB directed testbench..."
-"$IVL" -g2012 -I "$G" -I rtl -o sim/tb_garuda_rob \
+ivl_build sim/tb_garuda_rob -g2012 -I "$G" -I rtl \
   "$G/gandiva_pkg.sv" "$G/gandiva_alu.sv" "$G/gandiva_regfile.sv" \
   "$G/gandiva_muldiv.sv" "$G/gandiva_immgen.sv" "$G/gandiva_rvc.sv" \
-  rtl/garuda_core.sv rtl/garuda_soc.sv tb/tb_garuda_rob.sv 2>&1 | grep -viE "sorry|warning" || true
+  rtl/garuda_core.sv rtl/garuda_soc.sv tb/tb_garuda_rob.sv
 
 echo "Running Garuda ROB directed test..."
-"$VVP" sim/tb_garuda_rob +IMEM="$(pwd)/programs/build/garuda_rob.hex"
+run_check '^\[TB\] PASS$' '\[TB\] (FAIL|TIMEOUT)|FATAL' \
+  "$VVP" -n sim/tb_garuda_rob +IMEM="$(pwd)/programs/build/garuda_rob.hex"
