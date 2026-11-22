@@ -1,24 +1,72 @@
-# sim_check.sh -- helpers sourced by the build/run scripts so that a failing
-# testbench makes the script exit non-zero. Icarus ends every testbench with
-# $finish (exit 0) whether it passed or not, so the verdict is read from the
-# simulation output instead.
+# sim_check.sh -- helpers sourced by the build/run scripts for Verilator simulation.
 
-# ivl_build OUT ARGS... : compile with iverilog into OUT; exit 1 on any
-# compile error (warnings and "sorry" notes are filtered from the output).
+if [ -n "${RISCV_TC:-}" ]; then
+  if [ -d "${RISCV_TC}/bin" ]; then
+    export RISCV_TC="${RISCV_TC}/bin"
+  fi
+  export PATH="${RISCV_TC}:${PATH}"
+fi
+PFX="${RISCV_TC:+$RISCV_TC/}"
+
+if [ -z "${GCC:-}" ]; then
+  for tuple in riscv-none-elf riscv32-unknown-elf riscv64-unknown-elf riscv-elf riscv64-elf; do
+    if command -v "${PFX}${tuple}-gcc" &>/dev/null; then
+      export GCC="${PFX}${tuple}-gcc"
+      export OBJCOPY="${OBJCOPY:-${PFX}${tuple}-objcopy}"
+      break
+    fi
+  done
+fi
+export GCC="${GCC:-${PFX}riscv64-unknown-elf-gcc}"
+export OBJCOPY="${OBJCOPY:-${PFX}riscv64-unknown-elf-objcopy}"
+export PYTHON="${PYTHON:-python3}"
+
+mkdir -p sim
+cat << 'EOF' > sim/sim_runner.sh
+#!/usr/bin/env bash
+if [ "$1" = "-n" ]; then shift; fi
+exe="$1"; shift
+case "$exe" in
+  /*|./*) exec "$exe" "$@" ;;
+  *) exec "./$exe" "$@" ;;
+esac
+EOF
+chmod +x sim/sim_runner.sh
+export VVP="$(pwd)/sim/sim_runner.sh"
+
 ivl_build() {
   local out="$1"; shift
-  local log rc=0
-  rm -f "$out"
-  log=$("${IVL:-iverilog}" -o "$out" "$@" 2>&1) || rc=$?
-  printf '%s\n' "$log" | grep -viE "sorry|warning" || true
-  if [ "$rc" -ne 0 ] || [ ! -f "$out" ]; then
-    echo "ERROR: iverilog failed (exit $rc)"; exit 1
+  local args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -g2012) shift ;;
+      -I)
+        args+=("-I$2")
+        shift 2
+        ;;
+      -I*)
+        args+=("$1")
+        shift
+        ;;
+      *)
+        args+=("$1")
+        shift
+        ;;
+    esac
+  done
+  local top
+  top=$(basename "$out")
+  mkdir -p sim
+  verilator --binary -j 0 \
+    -Wno-fatal -Wno-BLKLOOPINIT -Wno-PINMISSING -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNOPTFLAT -Wno-TIMESCALEMOD -Wno-MULTIDRIVEN \
+    "${args[@]}" \
+    --top-module "$top" --prefix "V${top}" -o "../$out"
+  if [ ! -x "$out" ]; then
+    echo "ERROR: Verilator failed to build $out"
+    exit 1
   fi
 }
 
-# run_check PASS_RE FAIL_RE CMD... : run a simulation and print its output.
-# Exit 1 unless the command exits 0, some output line matches PASS_RE and no
-# line matches FAIL_RE (extended regular expressions).
 run_check() {
   local pass_re="$1" fail_re="$2"; shift 2
   local log rc=0
@@ -27,7 +75,6 @@ run_check() {
   sim_verdict "$pass_re" "$fail_re" "$rc" "$log"
 }
 
-# sim_verdict PASS_RE FAIL_RE RC LOG : the verdict part of run_check.
 sim_verdict() {
   if [ "$3" -ne 0 ]; then
     echo "ERROR: simulator exited with status $3"; exit 1

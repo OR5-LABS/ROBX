@@ -1,22 +1,34 @@
 #!/usr/bin/env bash
-# run_isa.sh -- build and run the OFFICIAL riscv-tests ISA suites on Garuda.
-#   rv32ui, rv32um -> garuda_core   (garuda_soc,   tb/tb_garuda_isa.sv)
-#   rv64ui, rv64um -> garuda64_core (garuda64_soc, tb/tb_garuda64_isa.sv)
-# Test lists come from each suite's upstream Makefrag. Tests that cannot run on
-# this core are listed as SKIP with the reason. Prints one line per test and a
-# total; exits non-zero if any test fails or fails to build.
-#   Usage: ./run_isa.sh [suite ...]      (default: rv32ui rv32um rv64ui rv64um)
+# run_isa.sh -- build and run the OFFICIAL riscv-tests ISA suites on Garuda under Verilator.
 set -uo pipefail
 cd "$(dirname "$0")"
-IVL="${IVERILOG:-iverilog}"; VVP="${VVP:-vvp}"
+
+if [ -n "${RISCV_TC:-}" ]; then
+  if [ -d "${RISCV_TC}/bin" ]; then
+    export RISCV_TC="${RISCV_TC}/bin"
+  fi
+  export PATH="${RISCV_TC}:${PATH}"
+fi
+PFX="${RISCV_TC:+$RISCV_TC/}"
+
+if [ -z "${GCC:-}" ]; then
+  for tuple in riscv-none-elf riscv32-unknown-elf riscv64-unknown-elf riscv-elf riscv64-elf; do
+    if command -v "${PFX}${tuple}-gcc" &>/dev/null; then
+      GCC="${PFX}${tuple}-gcc"
+      OBJCOPY="${OBJCOPY:-${PFX}${tuple}-objcopy}"
+      break
+    fi
+  done
+fi
+GCC="${GCC:-${PFX}riscv64-unknown-elf-gcc}"
+OBJCOPY="${OBJCOPY:-${PFX}riscv64-unknown-elf-objcopy}"
+PYTHON="${PYTHON:-python3}"
+
 G=shared/gandiva/rtl
-TC="${RISCV_TC:-$(dirname "$(command -v riscv-none-elf-gcc || echo /opt/riscv/bin/riscv-none-elf-gcc)")}"
-GCC="$TC/riscv-none-elf-gcc"; OBJCOPY="$TC/riscv-none-elf-objcopy"
 RT=third_party/riscv-tests/isa; ENV=tests/isa/env; B=build/isa
 SUITES="${*:-rv32ui rv32um rv64ui rv64um}"
 mkdir -p sim "$B"
 
-# test -> reason it cannot run on this core (printed as SKIP, never dropped)
 skip_reason() {
   case "$1" in
     fence_i) echo "needs self-modifying code: the test executes instructions it stores into .data, but the Garuda SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port" ;;
@@ -24,11 +36,16 @@ skip_reason() {
   esac
 }
 
-build_sim() {  # $1 = output, rest = iverilog args; fail loudly on a compile error
+build_sim() {
   local out="$1"; shift
-  rm -f "$out"
-  if ! "$IVL" -g2012 -o "$out" "$@" > "$B/$(basename "$out").ivl.log" 2>&1 || [ ! -f "$out" ]; then
-    cat "$B/$(basename "$out").ivl.log"; echo "ERROR: iverilog failed for $out"; exit 1
+  local top
+  top=$(basename "$out")
+  verilator --binary -j 0 \
+    -Wno-fatal -Wno-BLKLOOPINIT -Wno-PINMISSING -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNOPTFLAT -Wno-TIMESCALEMOD -Wno-MULTIDRIVEN \
+    "$@" \
+    --top-module "$top" --prefix "V${top}" -o "../$out" > "$B/$top.verilator.log" 2>&1
+  if [ ! -x "$out" ]; then
+    cat "$B/$top.verilator.log"; echo "ERROR: Verilator failed for $out"; exit 1
   fi
 }
 
@@ -44,10 +61,9 @@ for s in $SUITES; do case "$s" in rv32*) need32=1 ;; rv64*) need64=1 ;; *) echo 
 pass=0; fail=0; skip=0; failed=""
 for s in $SUITES; do
   case "$s" in
-    rv32*) march=rv32im_zicsr; mabi=ilp32; ld=$ENV/link32.ld; dw=32; sim=sim/tb_garuda_isa ;;
-    rv64*) march=rv64im;       mabi=lp64;  ld=$ENV/link64.ld; dw=64; sim=sim/tb_garuda64_isa ;;
+    rv32*) march=rv32im_zicsr; mabi=ilp32; ld=$ENV/link32.ld; dw=32; sim=./sim/tb_garuda_isa ;;
+    rv64*) march=rv64im;       mabi=lp64;  ld=$ENV/link64.ld; dw=64; sim=./sim/tb_garuda64_isa ;;
   esac
-  # the "<suite>_sc_tests = ..." variable, following its backslash continuations
   tests=$(awk -v v="${s}_sc_tests" '{ sub(/\r$/, "") }
       $1 == v { on = 1; sub(/^[^=]*=/, "") }
       on { cont = ($0 ~ /[\\]$/); gsub(/[\\]/, ""); print; if (!cont) exit }' \
@@ -65,9 +81,9 @@ for s in $SUITES; do
     fi
     "$OBJCOPY" -O binary -j .text "$o.elf" "$o.text.bin"
     "$OBJCOPY" -O binary -j .data "$o.elf" "$o.data.bin"
-    python3 tests/isa/bin2hex.py 32  "$o.text.bin" "$o.text.hex"
-    python3 tests/isa/bin2hex.py $dw "$o.data.bin" "$o.data.hex"
-    res=$("$VVP" -n "$sim" +IMEM="$o.text.hex" +DRAM="$o.data.hex" 2>&1 | tee "$o.log" | grep -a '^ISA: ' | head -1)
+    "$PYTHON" tests/isa/bin2hex.py 32  "$o.text.bin" "$o.text.hex"
+    "$PYTHON" tests/isa/bin2hex.py $dw "$o.data.bin" "$o.data.hex"
+    res=$("$sim" +IMEM="$o.text.hex" +DRAM="$o.data.hex" 2>&1 | tee "$o.log" | grep -a '^ISA: ' | head -1)
     if [[ "$res" == "ISA: PASS"* ]]; then
       printf "  %-16s PASS\n" "$name"; pass=$((pass+1))
     else
@@ -77,5 +93,5 @@ for s in $SUITES; do
 done
 echo "==== ISA total: $pass passed, $fail failed, $skip skipped of $((pass+fail+skip)) ===="
 if [ $fail -ne 0 ]; then echo "FAILED:$failed"; exit 1; fi
-[ $pass -gt 0 ] || { echo "ERROR: no test ran"; exit 1; }
+[ "$pass" -gt 0 ] || { echo "ERROR: no test ran"; exit 1; }
 exit 0

@@ -36,10 +36,10 @@ module tb_garuda_rvfi;
   );
 
   string  imem_file; integer i, errors = 0, checked = 0, stores = 0;
-  integer neg = 0; integer neg_present;   // negative-control mode
+  integer neg = 0;
   initial begin
     if (!$value$plusargs("IMEM=%s", imem_file)) begin $display("FATAL no +IMEM"); $finish; end
-    neg_present = $value$plusargs("NEG=%d", neg);
+    if ($value$plusargs("NEG=%d", neg)) ;
     for (i = 0; i < 8192; i = i + 1) begin dut.imem[i] = 32'h0000_0013; dut.dram[i] = 32'h0; end
     $display("[RVFI] Loading IMEM from: %s  (NEG=%0d)", imem_file, neg);
     $readmemh(imem_file, dut.imem);

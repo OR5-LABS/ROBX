@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
-# Build & run the Garuda OoO-class smoke under Icarus Verilog.
+# Build & run the Garuda OoO-class smoke under Verilator.
 set -euo pipefail
 cd "$(dirname "$0")"
 source tests/sim_check.sh
-IVL="${IVERILOG:-iverilog}"; VVP="${VVP:-vvp}"
 G=shared/gandiva/rtl
-TC="${RISCV_TC:-$(dirname "$(command -v riscv-none-elf-gcc || echo /opt/riscv/bin/riscv-none-elf-gcc)")}"
-GCC="$TC/riscv-none-elf-gcc"; OBJCOPY="$TC/riscv-none-elf-objcopy"
+TC="${RISCV_TC:-$(dirname "$(command -v riscv-none-elf-gcc || command -v riscv64-unknown-elf-gcc || echo /opt/riscv/bin/riscv-none-elf-gcc)")}"
+GCC="${GCC:-$TC/riscv-none-elf-gcc}"; OBJCOPY="${OBJCOPY:-$TC/riscv-none-elf-objcopy}"
+PYTHON="${PYTHON:-python3}"
 mkdir -p sim programs/build
 
-# compile the smoke (.text.init at IMEM 0 via the shared link.ld).
-# NOTE: garuda_core is RV32IM WITHOUT the compressed (C) extension, so we build
-# the smoke for rv32im_zicsr — every instruction is a full 32-bit word.
 "$GCC" -march=rv32im_zicsr -mabi=ilp32 -nostdlib -nostartfiles -Wl,--no-relax \
   -T shared/sw/link.ld programs/garuda_smoke.S -o programs/build/garuda_smoke.elf
 "$OBJCOPY" -O binary -j .text programs/build/garuda_smoke.elf programs/build/garuda_smoke.bin
-python shared/sw/bin2hex.py programs/build/garuda_smoke.bin programs/build/garuda_smoke.hex
+"$PYTHON" shared/sw/bin2hex.py programs/build/garuda_smoke.bin programs/build/garuda_smoke.hex
 
 echo "Building Garuda SoC (DISTINCT scoreboarded garuda_core + garuda_ooo block)..."
 ivl_build sim/tb_garuda -g2012 -I "$G" -I rtl \

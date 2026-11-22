@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
-# Build & run the Garuda ROB directed test (OoO exec / in-order commit / precise
-# trap) under Icarus Verilog.
+# Build & run the Garuda ROB directed test under Verilator.
 set -euo pipefail
 cd "$(dirname "$0")"
 source tests/sim_check.sh
-IVL="${IVERILOG:-iverilog}"; VVP="${VVP:-vvp}"
 G=shared/gandiva/rtl
-TC="${RISCV_TC:-$(dirname "$(command -v riscv-none-elf-gcc || echo /opt/riscv/bin/riscv-none-elf-gcc)")}"
-GCC="$TC/riscv-none-elf-gcc"; OBJCOPY="$TC/riscv-none-elf-objcopy"
+TC="${RISCV_TC:-$(dirname "$(command -v riscv-none-elf-gcc || command -v riscv64-unknown-elf-gcc || echo /opt/riscv/bin/riscv-none-elf-gcc)")}"
+GCC="${GCC:-$TC/riscv-none-elf-gcc}"; OBJCOPY="${OBJCOPY:-$TC/riscv-none-elf-objcopy}"
+PYTHON="${PYTHON:-python3}"
 mkdir -p sim programs/build
 
 "$GCC" -march=rv32im_zicsr -mabi=ilp32 -nostdlib -nostartfiles -Wl,--no-relax \
   -T shared/sw/link.ld programs/garuda_rob.S -o programs/build/garuda_rob.elf
 "$OBJCOPY" -O binary -j .text programs/build/garuda_rob.elf programs/build/garuda_rob.bin
-python shared/sw/bin2hex.py programs/build/garuda_rob.bin programs/build/garuda_rob.hex
+"$PYTHON" shared/sw/bin2hex.py programs/build/garuda_rob.bin programs/build/garuda_rob.hex
 
 echo "Building Garuda ROB directed testbench..."
 ivl_build sim/tb_garuda_rob -g2012 -I "$G" -I rtl \
