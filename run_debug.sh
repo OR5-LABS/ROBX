@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source tests/sim_check.sh
-G=shared/gandiva/rtl
+G=shared/three_sipp_esr/rtl
 mkdir -p sim
 echo "Compiling (RISCV_DEBUG)..."
 ivl_build sim/tb_garuda_debug -DRISCV_DEBUG -I "$G" -I rtl \
