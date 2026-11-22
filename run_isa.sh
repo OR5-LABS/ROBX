@@ -24,7 +24,7 @@ GCC="${GCC:-${PFX}riscv64-unknown-elf-gcc}"
 OBJCOPY="${OBJCOPY:-${PFX}riscv64-unknown-elf-objcopy}"
 PYTHON="${PYTHON:-python3}"
 
-G=shared/gandiva/rtl
+G=shared/three_sipp_esr/rtl
 RT=third_party/riscv-tests/isa; ENV=tests/isa/env; B=build/isa
 SUITES="${*:-rv32ui rv32um rv64ui rv64um}"
 mkdir -p sim "$B"

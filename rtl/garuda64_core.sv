@@ -1,6 +1,6 @@
 // ============================================================================
 // garuda64_core.sv — RV64 variant of the "Garuda" scoreboarded, OoO-retirement
-// core. XLEN=64. Self-contained: does NOT depend on the family's 32-bit gandiva
+// core. XLEN=64. Self-contained: does NOT depend on the family's 32-bit three_sipp_esr
 // leaf cells (those are RV32-locked), so it cannot perturb the RV32 compliance
 // path. The 64-bit ALU, immediate generator, and multi-cycle mul/div unit are
 // inlined here.

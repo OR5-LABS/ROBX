@@ -1,7 +1,7 @@
 // ============================================================================
 // garuda_soc.sv — "Garuda" (Vishnu's celestial mount): the scoreboarded core.
 //
-// Garuda is the AstraV family's OUT-OF-ORDER-groundwork class. Its DISTINCT
+// Garuda is the OR5 family's OUT-OF-ORDER-groundwork class. Its DISTINCT
 // core (garuda_core, NOT gandiva_core) is a from-scratch RV32IM pipeline with
 // a Thornton-style hazard SCOREBOARD: a per-architectural-register busy vector
 // gates issue, and long-latency mul/div instructions RETIRE OUT OF PROGRAM
