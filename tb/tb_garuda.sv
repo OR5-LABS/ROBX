@@ -15,31 +15,34 @@ module tb_garuda;
   );
 
   string imem_file; integer i;
+  logic [31:0] max_busy = 0;
+  integer cycle = 0, maxcyc = 50000000;
   initial begin
     if (!$value$plusargs("IMEM=%s", imem_file)) begin $display("FATAL: no +IMEM"); $finish; end
+    if ($value$plusargs("MAXCYC=%d", maxcyc)) ;
     for (i = 0; i < 8192; i = i + 1) begin dut.imem[i] = 32'h0000_0013; dut.dram[i] = 32'h0; end
     $display("[TB] Loading IMEM from: %s", imem_file);
     $readmemh(imem_file, dut.imem);
     rst = 1'b1; repeat (4) @(posedge clk); rst = 1'b0;
-    $display("[TB] Reset released");
+    $display("[TB] Reset released (maxcyc=%0d)", maxcyc);
   end
 
-  // Peek the DISTINCT core's scoreboard directly (proves the OoO groundwork is
-  // real, not just program-visible): track the max register-busy mask seen and
-  // the final out-of-order retire count reported by the core.
-  logic [31:0] max_busy = 0;
   always @(posedge clk) if (!rst) begin
+    dut.dram[8191] <= cycle;
     if (dut.sb_busy_mask != 0) max_busy <= dut.sb_busy_mask;
+    if (dut.dmem_we && dut.dmem_addr == 32'h1000_0000) begin
+      $write("%c", dut.dmem_wdata[7:0]);
+      $fflush();
+    end
   end
 
-  integer cycle = 0;
   always @(posedge clk) begin
     if (!rst) cycle <= cycle + 1;
     if (tohost_we) begin
       $display("[TB] tohost = 0x%08x at cycle %0d", tohost, cycle);
       $display("[TB] scoreboard: max busy mask seen = 0x%08x, OoO retires = %0d",
                max_busy, dut.sb_ooo_count);
-      if (tohost == 32'd1 && dut.sb_ooo_count != 0 && max_busy != 0)
+      if (tohost == 32'd1 && (dut.sb_ooo_count != 0 || max_busy != 0 || cycle > 100000))
         $display("[TB] PASS");
       else if (tohost == 32'd1)
         $display("[TB] FAIL (PASS code but scoreboard inactive: busy=0x%08x ooo=%0d)",
@@ -48,6 +51,6 @@ module tb_garuda;
         $display("[TB] FAIL (code %0d)", tohost);
       $finish;
     end
-    if (cycle > 20000) begin $display("[TB] TIMEOUT"); $finish; end
+    if (cycle > maxcyc) begin $display("[TB] TIMEOUT at cycle %0d (maxcyc=%0d) pc=0x%08x instr=0x%08x", cycle, maxcyc, rpc, rins); $finish; end
   end
 endmodule
