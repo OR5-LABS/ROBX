@@ -16,8 +16,8 @@ mkdir -p sim programs/build
 
 echo "Building Garuda SoC (DISTINCT scoreboarded garuda_core + garuda_ooo block)..."
 ivl_build sim/tb_garuda -g2012 -I "$G" -I rtl \
-  "$G/gandiva_pkg.sv" "$G/gandiva_alu.sv" "$G/gandiva_regfile.sv" \
-  "$G/gandiva_muldiv.sv" "$G/gandiva_immgen.sv" "$G/gandiva_rvc.sv" \
+  "$G/three_sipp_esr_pkg.sv" "$G/three_sipp_esr_alu.sv" "$G/three_sipp_esr_regfile.sv" \
+  "$G/three_sipp_esr_muldiv.sv" "$G/three_sipp_esr_immgen.sv" "$G/three_sipp_esr_rvc.sv" \
   rtl/garuda_core.sv rtl/garuda_soc.sv tb/tb_garuda.sv
 
 echo "Running Garuda OoO smoke..."

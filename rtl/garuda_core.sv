@@ -63,7 +63,7 @@
 //                                       COMMITTED instructions == in-order retire
 //                                       sequence number (program-order commit id)
 // ============================================================================
-`include "gandiva_pkg.sv"
+`include "three_sipp_esr_pkg.sv"
 
 module garuda_core
   import gandiva_pkg::*;
