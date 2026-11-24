@@ -17,6 +17,7 @@ module tb_garuda;
   string imem_file; integer i;
   logic [31:0] max_busy = 0;
   integer cycle = 0, maxcyc = 50000000;
+  integer n_ret = 0;
   initial begin
     if (!$value$plusargs("IMEM=%s", imem_file)) begin $display("FATAL: no +IMEM"); $finish; end
     if ($value$plusargs("MAXCYC=%d", maxcyc)) ;
@@ -38,8 +39,10 @@ module tb_garuda;
 
   always @(posedge clk) begin
     if (!rst) cycle <= cycle + 1;
+    if (!rst && rv) n_ret <= n_ret + 1;
     if (tohost_we) begin
       $display("[TB] tohost = 0x%08x at cycle %0d", tohost, cycle);
+      $display("[TB] retired = %0d", n_ret);
       $display("[TB] scoreboard: max busy mask seen = 0x%08x, OoO retires = %0d",
                max_busy, dut.sb_ooo_count);
       if (tohost == 32'd1 && (dut.sb_ooo_count != 0 || max_busy != 0 || cycle > 100000))
