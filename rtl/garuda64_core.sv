@@ -61,7 +61,7 @@ module garuda64_core #(
   output logic [31:0]       sb_ooo_count
 );
 
-  // ---- local ALU / MDU op enums (private, avoid the 32-bit gandiva_pkg) ------
+  // ---- local ALU / MDU op enums (private, avoid the 32-bit three_sipp_esr_pkg) ------
   typedef enum logic [3:0] {
     A_ADD, A_SUB, A_SLL, A_SLT, A_SLTU, A_XOR, A_SRL, A_SRA, A_OR, A_AND, A_PASSB
   } aop_e;

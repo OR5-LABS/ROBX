@@ -18,8 +18,8 @@ mkdir -p sim programs/build
 "$PYTHON" shared/sw/bin2hex.py programs/build/$PROG.bin programs/build/$PROG.hex >/dev/null
 
 ivl_build sim/tb_garuda_perf -g2012 $DEF -I "$G" -I rtl \
-  "$G/three_sipp_esr_pkg.sv" "$G/gandiva_alu.sv" "$G/gandiva_regfile.sv" \
-  "$G/gandiva_muldiv.sv" "$G/gandiva_immgen.sv" "$G/gandiva_rvc.sv" \
+  "$G/three_sipp_esr_pkg.sv" "$G/three_sipp_esr_alu.sv" "$G/three_sipp_esr_regfile.sv" \
+  "$G/three_sipp_esr_muldiv.sv" "$G/three_sipp_esr_immgen.sv" "$G/three_sipp_esr_rvc.sv" \
   rtl/garuda_core.sv rtl/garuda_soc.sv tb/tb_garuda_perf.sv
 
 run_check '^\[PERF\] PASS$' '\[PERF\] (FAIL|TIMEOUT)|FATAL' \

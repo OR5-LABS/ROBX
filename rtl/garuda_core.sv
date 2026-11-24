@@ -4,8 +4,8 @@
 // IN-ORDER COMMIT / PRECISE ARCHITECTURAL STATE.
 //
 // This is a DISTINCT, from-scratch pipeline — it does NOT instantiate
-// gandiva_core. It reuses only the family's stateless combinational math leaf
-// cells (gandiva_alu, gandiva_muldiv, gandiva_immgen, gandiva_regfile).
+// three_sipp_esr_core. It reuses only the family's stateless combinational math leaf
+// cells (three_sipp_esr_alu, three_sipp_esr_muldiv, three_sipp_esr_immgen, three_sipp_esr_regfile).
 //
 // -------------------------------------------------------------------- IDEAS --
 // Drawn (ideas only, original RTL) from Rocket/BOOM/Tomasulo: a scoreboard
@@ -66,7 +66,7 @@
 `include "three_sipp_esr_pkg.sv"
 
 module garuda_core
-  import gandiva_pkg::*;
+  import three_sipp_esr_pkg::*;
 #(
   parameter logic [XLEN-1:0] RESET_PC = 32'h0000_0000,
   parameter int unsigned     ROB_N    = 16,        // reorder buffer depth
@@ -188,7 +188,7 @@ module garuda_core
   //   word-granular read port (the SoC drops imem_addr[1:0]). We fetch the
   //   ALIGNED word containing PC and extract the 16-bit halfword at PC:
   //     pc[1]==0 -> word[15:0], pc[1]==1 -> word[31:16].
-  //   * compressed (hw[1:0]!=11): decompress via the shared gandiva_rvc cell,
+  //   * compressed (hw[1:0]!=11): decompress via the shared three_sipp_esr_rvc cell,
   //     advance PC+2.
   //   * full 32-bit, pc[1]==0: instr = word, advance PC+4.
   //   * full 32-bit, pc[1]==1 (STRADDLE): the low half is word[31:16] and the
@@ -224,7 +224,7 @@ module garuda_core
   wire [31:0] rvc_expanded;
   wire        rvc_is_c;
   wire        rvc_illegal;
-  gandiva_rvc u_rvc (
+  three_sipp_esr_rvc u_rvc (
     .instr16(hw_at_pc), .instr32(rvc_expanded),
     .is_compressed(rvc_is_c), .decomp_illegal(rvc_illegal)
   );
@@ -262,7 +262,7 @@ module garuda_core
 
   // ---- immediates (shared leaf cell) ---------------------------------------
   logic [XLEN-1:0] imm_i, imm_s, imm_b, imm_u, imm_j;
-  gandiva_immgen u_imm (
+  three_sipp_esr_immgen u_imm (
     .instr(instr), .imm_i(imm_i), .imm_s(imm_s),
     .imm_b(imm_b), .imm_u(imm_u), .imm_j(imm_j)
   );
@@ -281,7 +281,7 @@ module garuda_core
   // recent rename has already committed; otherwise the value is FORWARDED from
   // the producing (still-in-flight) ROB entry — see the rename/forward block.
   logic [XLEN-1:0] rf_rs1, rf_rs2;
-  gandiva_regfile #(.WRITE_FIRST(0)) u_rf (
+  three_sipp_esr_regfile #(.WRITE_FIRST(0)) u_rf (
     .clk(clk),
     .ra1(rs1), .ra2(rs2), .rd1(rf_rs1), .rd2(rf_rs2),
     .we(rf_we), .wa(rf_wa), .wd(rf_wd)
@@ -300,7 +300,7 @@ module garuda_core
   // It never affects the primary datapath — purely a resolution read port.
   logic [4:0]      brs_ra1, brs_ra2;
   logic [XLEN-1:0] brs_rd1, brs_rd2;
-  gandiva_regfile #(.WRITE_FIRST(0)) u_rf_shadow (
+  three_sipp_esr_regfile #(.WRITE_FIRST(0)) u_rf_shadow (
     .clk(clk),
     .ra1(brs_ra1), .ra2(brs_ra2), .rd1(brs_rd1), .rd2(brs_rd2),
     .we(rf_we), .wa(rf_wa), .wd(rf_wd)
@@ -417,7 +417,7 @@ module garuda_core
 
   // ==========================================================================
   // BRANCH PREDICTOR — BTB + gshare BHT + RAS (fetch-stage lookup)
-  //   Mechanism mirrors gandiva_core's proven predictor. Lookup is combinational
+  //   Mechanism mirrors three_sipp_esr_core's proven predictor. Lookup is combinational
   //   on the current fetch PC. The prediction only matters when a CONDITIONAL
   //   BRANCH cannot resolve at issue because its compare operands are BUSY — the
   //   predictor then supplies a speculative next-PC so the front-end runs ahead
@@ -458,7 +458,7 @@ module garuda_core
   md_op_e          mdu_op;
   logic [RW-1:0]   mdu_tag;     // ROB slot the in-flight mul/div belongs to
 
-  gandiva_muldiv u_mdu (
+  three_sipp_esr_muldiv u_mdu (
     .clk(clk), .rst(rst),
     .start(mdu_start), .op(mdu_op), .a(rs1_val), .b(rs2_val),
     .busy(mdu_busy), .done(mdu_done), .result(mdu_result)
@@ -626,7 +626,7 @@ module garuda_core
     else if (is_jalr)  begin alu_a = rs1_val; alu_b = imm_i; end
   end
 
-  gandiva_alu u_alu (.op(alu_op), .a(alu_a), .b(alu_b), .y(alu_y));
+  three_sipp_esr_alu u_alu (.op(alu_op), .a(alu_a), .b(alu_b), .y(alu_y));
 
   // ---- MDU op decode -------------------------------------------------------
   always_comb begin

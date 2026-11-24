@@ -2,7 +2,7 @@
 // garuda_soc.sv — "Garuda" (Vishnu's celestial mount): the scoreboarded core.
 //
 // Garuda is the OR5 family's OUT-OF-ORDER-groundwork class. Its DISTINCT
-// core (garuda_core, NOT gandiva_core) is a from-scratch RV32IM pipeline with
+// core (garuda_core, NOT three_sipp_esr_core) is a from-scratch RV32IM pipeline with
 // a Thornton-style hazard SCOREBOARD: a per-architectural-register busy vector
 // gates issue, and long-latency mul/div instructions RETIRE OUT OF PROGRAM
 // ORDER relative to the younger independent ALU ops that overtake them.
@@ -18,7 +18,7 @@
 `include "three_sipp_esr_pkg.sv"
 
 module garuda_soc
-  import gandiva_pkg::*;
+  import three_sipp_esr_pkg::*;
 #(
   parameter int unsigned IMEM_WORDS = 8192,
   parameter int unsigned DRAM_WORDS = 8192,
