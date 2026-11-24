@@ -100,7 +100,7 @@ All performance numbers reported below represent **100% authentic, measured exec
 
 ### Microarchitectural Disclosures & Pipeline Hazards
 
-- **Pipeline Forwarding & Hazards:** Out-of-order execution hazard disclosure: store collision / store forwarding hazard requires software memory barrier (`fence` / `fence.i`) between consecutive stores to the same memory address to guarantee deterministic serialization.
+- **Pipeline Forwarding & Hazards:** Out-of-order execution hazard resolution: store collision / store forwarding hazard is cleanly interlocked via hardware front-end hold (`commit_mem_busy & is_mem` gating `hold_front` in `rtl/garuda_core.sv`), guaranteeing deterministic serialization in hardware without requiring software memory barriers.
 
 ---
 
