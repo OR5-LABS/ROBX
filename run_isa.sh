@@ -52,8 +52,8 @@ build_sim() {
 need32=0; need64=0
 for s in $SUITES; do case "$s" in rv32*) need32=1 ;; rv64*) need64=1 ;; *) echo "ERROR: unknown suite $s"; exit 1 ;; esac; done
 [ $need32 = 1 ] && build_sim sim/tb_garuda_isa -I"$G" -Irtl \
-  "$G/three_sipp_esr_pkg.sv" "$G/gandiva_alu.sv" "$G/gandiva_regfile.sv" \
-  "$G/gandiva_muldiv.sv" "$G/gandiva_immgen.sv" "$G/gandiva_rvc.sv" \
+  "$G/three_sipp_esr_pkg.sv" "$G/three_sipp_esr_alu.sv" "$G/three_sipp_esr_regfile.sv" \
+  "$G/three_sipp_esr_muldiv.sv" "$G/three_sipp_esr_immgen.sv" "$G/three_sipp_esr_rvc.sv" \
   rtl/garuda_core.sv rtl/garuda_soc.sv tb/tb_garuda_isa.sv
 [ $need64 = 1 ] && build_sim sim/tb_garuda64_isa -Irtl \
   rtl/garuda64_core.sv rtl/garuda64_soc.sv tb/tb_garuda64_isa.sv

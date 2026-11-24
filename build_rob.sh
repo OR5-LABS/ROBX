@@ -16,8 +16,8 @@ mkdir -p sim programs/build
 
 echo "Building Garuda ROB directed testbench..."
 ivl_build sim/tb_garuda_rob -g2012 -I "$G" -I rtl \
-  "$G/three_sipp_esr_pkg.sv" "$G/gandiva_alu.sv" "$G/gandiva_regfile.sv" \
-  "$G/gandiva_muldiv.sv" "$G/gandiva_immgen.sv" "$G/gandiva_rvc.sv" \
+  "$G/three_sipp_esr_pkg.sv" "$G/three_sipp_esr_alu.sv" "$G/three_sipp_esr_regfile.sv" \
+  "$G/three_sipp_esr_muldiv.sv" "$G/three_sipp_esr_immgen.sv" "$G/three_sipp_esr_rvc.sv" \
   rtl/garuda_core.sv rtl/garuda_soc.sv tb/tb_garuda_rob.sv
 
 echo "Running Garuda ROB directed test..."

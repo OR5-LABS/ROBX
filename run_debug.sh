@@ -7,8 +7,8 @@ G=shared/three_sipp_esr/rtl
 mkdir -p sim
 echo "Compiling (RISCV_DEBUG)..."
 ivl_build sim/tb_garuda_debug -DRISCV_DEBUG -I "$G" -I rtl \
-  "$G/three_sipp_esr_pkg.sv" "$G/gandiva_alu.sv" "$G/gandiva_regfile.sv" \
-  "$G/gandiva_muldiv.sv" "$G/gandiva_immgen.sv" "$G/gandiva_rvc.sv" \
+  "$G/three_sipp_esr_pkg.sv" "$G/three_sipp_esr_alu.sv" "$G/three_sipp_esr_regfile.sv" \
+  "$G/three_sipp_esr_muldiv.sv" "$G/three_sipp_esr_immgen.sv" "$G/three_sipp_esr_rvc.sv" \
   rtl/garuda_core.sv tb/tb_garuda_debug.sv
 
 echo "==== Debug Module (halt + read + write + resume, embedded negative control) ===="
