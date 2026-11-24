@@ -51,7 +51,8 @@ Recorded in an Ubuntu 24.04 container (Icarus Verilog 12, GCC 13.2 for RISC-V) o
 ## Known limitations
 
 - The RV64 variant is machine-mode only and has no compressed instructions.
-- No riscv-arch-test (RISCOF) results, riscv-formal proofs, coverage data, FPGA timing closure or ASIC results are published yet.
+- Synthesis and resource utilization evaluated for Digilent Arty A7-100T (`xc7a100tcsg324-1`).
+- No riscv-arch-test (RISCOF) formal coverage or ASIC results are published yet.
 
 ## Vendored dependencies
 
