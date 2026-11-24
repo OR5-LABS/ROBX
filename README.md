@@ -29,6 +29,7 @@
 | **Memory Architecture** | Harvard: 32 KB IMEM (`0x0000_0000`), 32 KB DRAM (`0x8000_0000`) |
 | **Simulation** | Native Verilator 5.0+ cycle-accurate simulation |
 | **Compliance** | 115 official RISC-V ISA tests passing (100% pass rate) |
+| **Target FPGA** | Digilent Arty A7-100T (`xc7a100tcsg324-1`) |
 
 ---
 
@@ -40,6 +41,22 @@
 - **Dual RV32 / RV64 Implementations**: Fully verified 32-bit (`garuda_core`) and experimental 64-bit (`garuda64_core`) variants with dedicated datapaths and functional units.
 - **RVFI Formal Interface**: Integrated RISC-V Formal Interface (RVFI) tracing and golden model verification.
 - **Standardized Build System**: Zero-dependency Makefile with Verilator compilation and bare-metal benchmark support.
+
+---
+
+## Resource Utilization
+
+Synthesized and implemented with **AMD Vivado** targeting the **Digilent Arty A7-100T** FPGA (`xc7a100tcsg324-1`).
+
+| Component / Target | Slice LUTs | Logic LUTs | Memory LUTs | Registers (FF) | DSP48E1 | Block RAM | LUT Utilization |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Garuda Core (OOC)** | **8,794** | 8,622 | 172 | **8,001** | **12** | **0** | **13.9%** |
+
+- **Target Device**: Digilent Arty A7-100T (`xc7a100tcsg324-1`)
+- **Slice LUTs**: 8,794 (8,622 Logic, 172 Memory / LUTRAM) — 13.9% utilization (out of 63,400)
+- **Flip-Flops (Registers)**: 8,001
+- **DSP Slices (DSP48E1)**: 12
+- **Block RAM**: 0 BRAM
 
 ---
 
@@ -84,6 +101,7 @@ Detailed test logs and ISA test matrices are documented in [tests.md](tests.md).
 - **Verilator** (v5.020 or newer)
 - **RISC-V GNU Toolchain** (`riscv64-unknown-elf-gcc` or `riscv-none-elf-gcc` with `rv32im`/`ilp32` support)
 - **Python 3**
+- **Vivado (Optional)** (v2023.2 or newer for Arty A7-100T FPGA synthesis)
 
 ### Running Simulation & Benchmarks
 
