@@ -1,0 +1,106 @@
+{
+  "core": "garuda",
+  "description": "Scoreboarded out-of-order retirement RV32IM/RV64IM processor core",
+  "verification_status": "PASS",
+  "regression": {
+    "all_passed": true,
+    "targets": [
+      {
+        "target": "build.sh",
+        "exit_code": 0,
+        "pass_lines": 1,
+        "fail_lines": 0,
+        "verdict": "PASS"
+      },
+      {
+        "target": "build64.sh",
+        "exit_code": 0,
+        "pass_lines": 1,
+        "fail_lines": 0,
+        "verdict": "PASS"
+      },
+      {
+        "target": "build_perf.sh",
+        "exit_code": 0,
+        "pass_lines": 1,
+        "fail_lines": 0,
+        "verdict": "PASS"
+      },
+      {
+        "target": "build_rob.sh",
+        "exit_code": 0,
+        "pass_lines": 1,
+        "fail_lines": 0,
+        "verdict": "PASS"
+      },
+      {
+        "target": "build_rvfi.sh",
+        "exit_code": 0,
+        "pass_lines": 2,
+        "fail_lines": 0,
+        "verdict": "PASS"
+      },
+      {
+        "target": "run_debug.sh",
+        "exit_code": 0,
+        "pass_lines": 1,
+        "fail_lines": 2,
+        "verdict": "PASS",
+        "note": "Includes negative-control fault injection tests"
+      },
+      {
+        "target": "run_isa.sh",
+        "exit_code": 0,
+        "pass_lines": 115,
+        "fail_lines": 0,
+        "verdict": "PASS"
+      }
+    ]
+  },
+  "coremark": {
+    "iterations": 10,
+    "total_cycles": 3913942,
+    "tohost_cycle": 3952227,
+    "cycles_per_iteration": 391394,
+    "coremark_per_mhz": 2.540,
+    "retired_instructions": 3614770,
+    "cpi": 1.08276,
+    "ipc": 0.92356,
+    "scoreboard_ooo_retires": 157,
+    "scoreboard_max_busy_mask": "0x0000_0080",
+    "crc_valid": true,
+    "seedcrc": "0xe9f5",
+    "final_crc": "0xfcaf",
+    "status": "PASS"
+  },
+  "dhrystone": {
+    "runs": 1000,
+    "total_cycles": 490750,
+    "dhrystones_per_sec": 105481,
+    "dmips": 60.034,
+    "dmips_per_mhz": 1.201,
+    "retired_instructions": 478367,
+    "cpi": 1.02588,
+    "ipc": 0.97477,
+    "scoreboard_ooo_retires": 1042,
+    "scoreboard_max_busy_mask": "0x0000_4000",
+    "status": "PASS"
+  },
+  "isa": {
+    "total_tests": 117,
+    "executed": 115,
+    "passed": 115,
+    "failed": 0,
+    "skipped_count": 2,
+    "skipped_tests": [
+      {
+        "test": "rv32ui-fence_i",
+        "reason": "needs self-modifying code: the test executes instructions it stores into .data, but the Garuda SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port"
+      },
+      {
+        "test": "rv64ui-fence_i",
+        "reason": "needs self-modifying code: the test executes instructions it stores into .data, but the Garuda SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port"
+      }
+    ]
+  }
+}
