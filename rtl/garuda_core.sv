@@ -1079,7 +1079,7 @@ module garuda_core
   // Also hold on a straddling instruction's 1st fetch beat (fetch_hold) so the
   // same PC re-fetches next cycle to read the high half.
   wire hold_front = issue_stall | load_beat_stall | store_beat2 | amo_beat_stall
-                  | fetch_hold;
+                  | fetch_hold | (commit_mem_busy & is_mem);
 
   // Speculative-branch predicted next-PC (used only when br_spec fires): steer to
   // the predicted target if predict_taken, else fall through sequentially. The
