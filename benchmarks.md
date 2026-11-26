@@ -1,6 +1,6 @@
-# Benchmark Reports — Garuda
+# Benchmark Reports — ROBX
 
-Detailed results from running CoreMark 1.0 and Dhrystone 2.1 on the **Garuda** scoreboarded, out-of-order retirement RV32IM processor core. Measurements are taken in cycle-accurate Verilator simulation at a 50 MHz equivalent clock.
+Detailed results from running CoreMark 1.0 and Dhrystone 2.1 on the **ROBX** scoreboarded, out-of-order retirement RV32IM processor core. Measurements are taken in cycle-accurate Verilator simulation at a 50 MHz equivalent clock.
 
 ---
 
@@ -33,7 +33,7 @@ make dhrystone   # or: cd dhrystone && ./run_dhrystone.sh
 
 ## CoreMark 1.0
 
-CoreMark exercises list processing, matrix manipulation, state-machine transitions, and CRC validation. Garuda's scoreboard and 16-entry Reorder Buffer (ROB) allow independent instructions to execute and complete out of program order behind long-latency multicycle operations.
+CoreMark exercises list processing, matrix manipulation, state-machine transitions, and CRC validation. ROBX's scoreboard and 16-entry Reorder Buffer (ROB) allow independent instructions to execute and complete out of program order behind long-latency multicycle operations.
 
 | Metric | Measurement (50 MHz eq.) |
 | :--- | :---: |

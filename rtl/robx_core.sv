@@ -1,5 +1,5 @@
 // ============================================================================
-// garuda_core.sv — "Garuda" (Vishnu's celestial mount): a scoreboarded RV32IM
+// robx_core.sv — "ROBX" (Vishnu's celestial mount): a scoreboarded RV32IM
 // core with OUT-OF-ORDER execution and a REORDER BUFFER (ROB) giving
 // IN-ORDER COMMIT / PRECISE ARCHITECTURAL STATE.
 //
@@ -65,7 +65,7 @@
 // ============================================================================
 `include "three_sipp_esr_pkg.sv"
 
-module garuda_core
+module robx_core
   import three_sipp_esr_pkg::*;
 #(
   parameter logic [XLEN-1:0] RESET_PC = 32'h0000_0000,
@@ -79,7 +79,7 @@ module garuda_core
   // misprediction FLUSHES the younger ROB entries and redirects PC, so the
   // architectural result is IDENTICAL to the non-speculative core — the
   // predictor is a pure PERFORMANCE optimization. BPRED=0 => original behavior.
-`ifdef GARUDA_BPRED_OFF
+`ifdef ROBX_BPRED_OFF
   parameter bit              BPRED    = 1'b0,
 `else
   parameter bit              BPRED    = 1'b1,
@@ -120,7 +120,7 @@ module garuda_core
 
   // ==========================================================================
   // RVFI — RISC-V Formal Interface retirement port (single channel).
-  //   Driven from the ROB HEAD at in-order COMMIT. Garuda executes OUT OF ORDER
+  //   Driven from the ROB HEAD at in-order COMMIT. ROBX executes OUT OF ORDER
   //   but COMMITS strictly in program order, one instruction per cycle, so a
   //   single monotonic RVFI channel exactly describes the architecturally
   //   committed instruction stream (rvfi_order == program-order retire seq).

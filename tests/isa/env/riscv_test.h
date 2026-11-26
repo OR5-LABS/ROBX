@@ -1,14 +1,14 @@
 // riscv_test.h -- minimal machine-mode test environment for running the
-// official riscv-tests ISA suites (third_party/riscv-tests) on the Garuda SoCs.
+// official riscv-tests ISA suites (third_party/riscv-tests) on the ROBX SoCs.
 //
-// Garuda's SoCs are Harvard: instructions are fetched from IMEM at 0x0 (the
-// reset PC) and data lives in DRAM (see link32.ld / link64.ld). Garuda has no
+// ROBX's SoCs are Harvard: instructions are fetched from IMEM at 0x0 (the
+// reset PC) and data lives in DRAM (see link32.ld / link64.ld). ROBX has no
 // CSR file, so this environment sets up no trap vector and uses no CSR
 // instructions. The result is reported through the SoC's tohost register at
 // 0x2000_0000: PASS writes 1, FAIL writes (TESTNUM << 1) | 1. The testbench
-// (tb/tb_garuda_isa.sv, tb/tb_garuda64_isa.sv) watches tohost.
-#ifndef _ENV_GARUDA_TEST_H
-#define _ENV_GARUDA_TEST_H
+// (tb/tb_robx_isa.sv, tb/tb_robx64_isa.sv) watches tohost.
+#ifndef _ENV_ROBX_TEST_H
+#define _ENV_ROBX_TEST_H
 
 #define TESTNUM gp
 
@@ -18,7 +18,7 @@
 #define RVTEST_RV32M
 #define RVTEST_RV64M
 
-#define GARUDA_TOHOST 0x20000000
+#define ROBX_TOHOST 0x20000000
 
 #define RVTEST_CODE_BEGIN                                       \
         .section .text.init;                                    \
@@ -36,13 +36,13 @@ _start:                                                         \
 #define RVTEST_CODE_END
 
 #define RVTEST_PASS                                             \
-        li   t1, GARUDA_TOHOST;                                 \
+        li   t1, ROBX_TOHOST;                                 \
         li   t2, 1;                                             \
         sw   t2, 0(t1);                                         \
 1:      j    1b;
 
 #define RVTEST_FAIL                                             \
-        li   t1, GARUDA_TOHOST;                                 \
+        li   t1, ROBX_TOHOST;                                 \
         slli t2, TESTNUM, 1;                                    \
         ori  t2, t2, 1;                                         \
         sw   t2, 0(t1);                                         \

@@ -1,4 +1,4 @@
-# garuda_bench2.S — branch-heavy benchmark isolating the BRANCH-PREDICTION win.
+# robx_bench2.S — branch-heavy benchmark isolating the BRANCH-PREDICTION win.
 #
 # Each inner iteration:
 #   * ONE mul feeding a branch condition (the long-latency producer that makes

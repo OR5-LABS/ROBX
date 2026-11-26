@@ -1,5 +1,5 @@
 # ============================================================================
-# garuda64_smoke.S — directed RV64IM smoke for garuda64_core (XLEN=64).
+# robx64_smoke.S — directed RV64IM smoke for robx64_core (XLEN=64).
 #
 # Verifies 64-bit arithmetic, the RV64 *W word ops (sign-extension of a 32-bit
 # result into 64 bits), 64-bit shifts (shamt up to 63), LD/SD/LWU/LW, and the

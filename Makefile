@@ -1,5 +1,5 @@
 # ============================================================================
-# Garuda Top-Level Makefile
+# ROBX Top-Level Makefile
 # ============================================================================
 
 SHELL := /usr/bin/env bash
@@ -45,7 +45,7 @@ clean:
 	rm -f dhrystone/src/*.elf dhrystone/src/*.bin dhrystone/src/*.hex dhrystone/src/*.log
 
 help:
-	@echo "Garuda Build System"
+	@echo "ROBX Build System"
 	@echo "Targets:"
 	@echo "  make sim        - Run baseline smoke test in Verilator"
 	@echo "  make bench      - Run CoreMark and Dhrystone benchmarks"

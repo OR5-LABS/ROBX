@@ -1,9 +1,9 @@
 // ============================================================================
-// tb_garuda_rvfi.sv — self-checking RVFI testbench for the OUT-OF-ORDER Garuda
+// tb_robx_rvfi.sv — self-checking RVFI testbench for the OUT-OF-ORDER ROBX
 //   core (scoreboard + reorder buffer, IN-ORDER commit).
-//     vvp sim/tb_garuda_rvfi +IMEM=programs/build/garuda_smoke.hex
+//     vvp sim/tb_robx_rvfi +IMEM=programs/build/robx_smoke.hex
 //
-// Garuda executes OUT OF ORDER but COMMITS strictly in program order, one
+// ROBX executes OUT OF ORDER but COMMITS strictly in program order, one
 // instruction per cycle. Its RVFI port is a SINGLE channel driven from the ROB
 // head at commit, so the retired stream it exposes is monotonic and gap-free.
 // This TB asserts the standard riscv-formal invariants on that port over a real
@@ -22,13 +22,13 @@
 // ============================================================================
 `timescale 1ns/1ps
 
-module tb_garuda_rvfi;
+module tb_robx_rvfi;
   logic clk = 1'b0; always #5 clk = ~clk;
   logic rst;
   logic [31:0] tohost; logic tohost_we;
   logic        rv; logic [31:0] rpc, rins, rval; logic rwe; logic [4:0] rrd;
 
-  garuda_soc dut (
+  robx_soc dut (
     .clk(clk), .rst(rst),
     .tohost(tohost), .tohost_we(tohost_we),
     .retire_valid(rv), .retire_pc(rpc), .retire_instr(rins),
@@ -51,7 +51,7 @@ module tb_garuda_rvfi;
   logic        prev_trap = 1'b0;
 
   // Instruction word that SHOULD live at rvfi_pc_rdata (word-aligned imem read).
-  // garuda_core is RV32I (no C in these programs): every insn is a full word at
+  // robx_core is RV32I (no C in these programs): every insn is a full word at
   // a 4-byte-aligned PC, so imem[pc>>2] is the exact instruction.
   function automatic logic [31:0] imem_at(input logic [31:0] pc);
     imem_at = dut.imem[pc[14:2]];

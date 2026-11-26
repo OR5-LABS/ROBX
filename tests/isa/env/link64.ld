@@ -1,6 +1,6 @@
-/* link64.ld -- riscv-tests layout for the Garuda64 ISA testbench (RV64).
+/* link64.ld -- riscv-tests layout for the ROBX64 ISA testbench (RV64).
    Code in IMEM at 0x0 (reset PC). Data in DRAM at 0x4000_0000: the ISA
-   testbench instantiates garuda64_soc with DRAM_BASE = 0x4000_0000 because on
+   testbench instantiates robx64_soc with DRAM_BASE = 0x4000_0000 because on
    RV64 a single lui/auipc from code at 0x0 cannot form 0x8000_0000 (the upper
    immediate sign-extends), and the tests address their data with la. */
 OUTPUT_ARCH(riscv)

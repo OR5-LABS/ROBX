@@ -1,10 +1,10 @@
 // ============================================================================
-// tb_garuda_debug.sv — self-checking RISC-V Debug-Module testbench for the
-// Garuda OoO-groundwork core (garuda_core, ROB-based, from-scratch RV32IM).
+// tb_robx_debug.sv — self-checking RISC-V Debug-Module testbench for the
+// ROBX OoO-groundwork core (robx_core, ROB-based, from-scratch RV32IM).
 //
-// Garuda exposes a HART-SIDE debug port (haltreq / resumereq / abstract-GPR
+// ROBX exposes a HART-SIDE debug port (haltreq / resumereq / abstract-GPR
 // command) that is only present under -DRISCV_DEBUG, so the compliance / SoC
-// build is byte-for-byte unaffected. This TB instantiates garuda_core DIRECTLY
+// build is byte-for-byte unaffected. This TB instantiates robx_core DIRECTLY
 // with a small imem/dmem model and drives that debug port:
 //
 //   1. Run a counter loop (x1++ ; store x1 -> DRAM ; loop) for a while.
@@ -24,7 +24,7 @@
 // ============================================================================
 `timescale 1ns/1ps
 
-module tb_garuda_debug;
+module tb_robx_debug;
   localparam int XLEN = 32;
 
   logic clk = 1'b0; always #5 clk = ~clk;
@@ -63,7 +63,7 @@ module tb_garuda_debug;
   logic [31:0] dpc, dcsr;
 
   // ---- DUT ------------------------------------------------------------------
-  garuda_core #(.RESET_PC(32'h0)) dut (
+  robx_core #(.RESET_PC(32'h0)) dut (
     .clk(clk), .rst(rst),
     .imem_addr(imem_addr), .imem_rdata(imem_rdata),
     .dmem_addr(dmem_addr), .dmem_re(dmem_re), .dmem_we(dmem_we),

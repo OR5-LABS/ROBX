@@ -1,13 +1,13 @@
 // ============================================================================
-// garuda_soc.sv — "Garuda" (Vishnu's celestial mount): the scoreboarded core.
+// robx_soc.sv — "ROBX" (Vishnu's celestial mount): the scoreboarded core.
 //
-// Garuda is the OR5 family's OUT-OF-ORDER-groundwork class. Its DISTINCT
-// core (garuda_core, NOT three_sipp_esr_core) is a from-scratch RV32IM pipeline with
+// ROBX is the OR5 family's OUT-OF-ORDER-groundwork class. Its DISTINCT
+// core (robx_core, NOT three_sipp_esr_core) is a from-scratch RV32IM pipeline with
 // a Thornton-style hazard SCOREBOARD: a per-architectural-register busy vector
 // gates issue, and long-latency mul/div instructions RETIRE OUT OF PROGRAM
 // ORDER relative to the younger independent ALU ops that overtake them.
 //
-// The garuda_ooo MMIO block now MIRRORS the core's real scoreboard: the busy
+// The robx_ooo MMIO block now MIRRORS the core's real scoreboard: the busy
 // bitmask and the count of out-of-order retirements are read straight from the
 // core (they are also exposed as in-pipeline custom instructions SBSNAP/SBOOO/
 // SBBUSY). This is genuine OoO observability, not a placeholder.
@@ -17,7 +17,7 @@
 // ============================================================================
 `include "three_sipp_esr_pkg.sv"
 
-module garuda_soc
+module robx_soc
   import three_sipp_esr_pkg::*;
 #(
   parameter int unsigned IMEM_WORDS = 8192,
@@ -45,9 +45,9 @@ module garuda_soc
   logic            dmem_re, dmem_we;
   logic [3:0]      dmem_be;
 
-  // ---- DISTINCT scoreboarded + ROB core (garuda_core, from-scratch RV32IM) ---
+  // ---- DISTINCT scoreboarded + ROB core (robx_core, from-scratch RV32IM) ---
   logic [31:0] sb_busy_mask, sb_ooo_count, rob_occupancy, rob_commit_id;
-  garuda_core u_core (
+  robx_core u_core (
     .clk(clk), .rst(rst),
     .imem_addr(imem_addr), .imem_rdata(imem_rdata),
     .dmem_addr(dmem_addr), .dmem_re(dmem_re), .dmem_we(dmem_we),
@@ -63,7 +63,7 @@ module garuda_soc
   assign imem_rdata = imem[imem_idx];
 
   // ==========================================================================
-  // garuda_ooo — scoreboard observability block  (base 0x1000_0000)
+  // robx_ooo — scoreboard observability block  (base 0x1000_0000)
   //   +0x00 R  capid       — 0x4F4F_0001 ("OO" v1): advertises the OoO class
   //   +0x04 R  robdepth    — depth of the reorder window (placeholder = 64)
   //   +0x08 R  retired     — count of instructions retired so far

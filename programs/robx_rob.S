@@ -1,7 +1,7 @@
-# garuda_rob.S — directed self-checking test for the Garuda ROB:
+# robx_rob.S — directed self-checking test for the ROBX ROB:
 #   OUT-OF-ORDER EXECUTION + IN-ORDER COMMIT (precise state) + PRECISE TRAP.
 #
-# Garuda now has a REORDER BUFFER. Instructions ISSUE in program order,
+# ROBX now has a REORDER BUFFER. Instructions ISSUE in program order,
 # EXECUTE/COMPLETE out of order (a div finishes many cycles after younger
 # single-cycle ops), but RETIRE (commit to the architectural regfile / memory)
 # strictly IN PROGRAM ORDER from the ROB head. Traps are PRECISE: when an older

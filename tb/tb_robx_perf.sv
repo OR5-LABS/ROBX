@@ -1,19 +1,19 @@
-// tb_garuda_perf.sv — cycle-counting + control-flow-stall instrumentation TB
-// for the Garuda OoO core. Runs a program to a tohost store and reports:
+// tb_robx_perf.sv — cycle-counting + control-flow-stall instrumentation TB
+// for the ROBX OoO core. Runs a program to a tohost store and reports:
 //   * total cycles to completion
 //   * retired instruction count (from RVFI/retire trace)
 //   * cycles the FRONT-END stalled while the current instruction is a
 //     control-flow op (branch/jal/jalr) whose issue is blocked (opportunity a
 //     branch predictor could recover).
-//   vvp sim/tb_garuda_perf +IMEM=programs/build/garuda_bench.hex
+//   vvp sim/tb_robx_perf +IMEM=programs/build/robx_bench.hex
 `timescale 1ns/1ps
-module tb_garuda_perf;
+module tb_robx_perf;
   logic clk = 1'b0; always #5 clk = ~clk;
   logic rst;
   logic [31:0] tohost; logic tohost_we;
   logic rv; logic [31:0] rpc, rins, rval; logic rwe; logic [4:0] rrd;
 
-  garuda_soc dut(
+  robx_soc dut(
     .clk(clk), .rst(rst), .tohost(tohost), .tohost_we(tohost_we),
     .retire_valid(rv), .retire_pc(rpc), .retire_instr(rins),
     .retire_rd_we(rwe), .retire_rd(rrd), .retire_rd_val(rval)

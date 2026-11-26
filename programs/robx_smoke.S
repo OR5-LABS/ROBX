@@ -1,6 +1,6 @@
-# garuda_smoke.S — self-checking smoke for the Garuda SCOREBOARDED core.
+# robx_smoke.S — self-checking smoke for the ROBX SCOREBOARDED core.
 #
-# Garuda's distinct feature is a hazard SCOREBOARD with OUT-OF-ORDER retirement
+# ROBX's distinct feature is a hazard SCOREBOARD with OUT-OF-ORDER retirement
 # of long-latency mul/div ops. This program exercises, against hand-computed
 # expected values:
 #   (1) baseline arithmetic / branch / load-store correctness

@@ -1,15 +1,16 @@
-// tb_garuda64_isa.sv -- runs one official riscv-tests program on garuda64_soc.
-//   vvp sim/tb_garuda64_isa +IMEM=<code.hex, 32-bit words> +DRAM=<data.hex, 64-bit words>
-// DRAM_BASE is set to 0x4000_0000 here (see tests/isa/env/link64.ld for why).
-// The program writes 1 to tohost on PASS and (TESTNUM<<1)|1 on FAIL.
+// tb_robx_isa.sv -- runs one official riscv-tests program on robx_soc.
+//   vvp sim/tb_robx_isa +IMEM=<code.hex> +DRAM=<data.hex>
+// The program (built with tests/isa/env) writes 1 to tohost on PASS and
+// (TESTNUM<<1)|1 on FAIL. Any ecall/ebreak trap is unexpected in these tests
+// (the environment reports through tohost, not ecall) and is a FAIL.
 `timescale 1ns/1ps
-module tb_garuda64_isa;
+module tb_robx_isa;
   logic clk = 1'b0; always #5 clk = ~clk;
   logic rst;
-  logic [63:0] tohost; logic tohost_we;
-  logic rv; logic [63:0] rpc, rval; logic [31:0] rins; logic rwe; logic [4:0] rrd;
+  logic [31:0] tohost; logic tohost_we;
+  logic rv; logic [31:0] rpc, rins, rval; logic rwe; logic [4:0] rrd;
 
-  garuda64_soc #(.XLEN(64), .DRAM_BASE(64'h4000_0000)) dut(
+  robx_soc dut(
     .clk(clk), .rst(rst), .tohost(tohost), .tohost_we(tohost_we),
     .retire_valid(rv), .retire_pc(rpc), .retire_instr(rins),
     .retire_rd_we(rwe), .retire_rd(rrd), .retire_rd_val(rval)
@@ -20,7 +21,7 @@ module tb_garuda64_isa;
     if (!$value$plusargs("IMEM=%s", imem_file) || !$value$plusargs("DRAM=%s", dram_file)) begin
       $display("ISA: FAIL (missing +IMEM or +DRAM)"); $finish;
     end
-    for (i = 0; i < 8192; i = i + 1) begin dut.imem[i] = 32'h0000_0013; dut.dram[i] = 64'h0; end
+    for (i = 0; i < 8192; i = i + 1) begin dut.imem[i] = 32'h0000_0013; dut.dram[i] = 32'h0; end
     $readmemh(imem_file, dut.imem);
     $readmemh(dram_file, dut.dram);
     rst = 1'b1; repeat (4) @(posedge clk); rst = 1'b0;
@@ -30,11 +31,16 @@ module tb_garuda64_isa;
   always @(posedge clk) begin
     if (!rst) cycle <= cycle + 1;
     if (!rst && rv) retired <= retired + 1;
+    if (!rst && dut.u_core.flush) begin
+      $display("ISA: FAIL (unexpected trap at pc=0x%08x instr=0x%08x, cycle %0d)",
+               dut.u_core.head_pc, dut.u_core.head_instr, cycle);
+      $finish;
+    end
     if (tohost_we) begin
-      if (tohost[31:0] == 32'd1)
+      if (tohost == 32'd1)
         $display("ISA: PASS (cycles=%0d retired=%0d)", cycle, retired);
       else
-        $display("ISA: FAIL (tohost=0x%016x test=%0d, cycles=%0d)", tohost, tohost[31:0] >> 1, cycle);
+        $display("ISA: FAIL (tohost=0x%08x test=%0d, cycles=%0d)", tohost, tohost >> 1, cycle);
       $finish;
     end
     if (cycle > 200000) begin $display("ISA: FAIL (timeout, retired=%0d)", retired); $finish; end

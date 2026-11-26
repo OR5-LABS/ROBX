@@ -1,6 +1,6 @@
 <div align="center">
 
-# Garuda
+# ROBX
 
 **Scoreboarded, Out-of-Order Retirement RISC-V Processor Core (RV32IM / RV64IM)**
 
@@ -14,7 +14,7 @@
 
 ---
 
-**Garuda** is a high-performance latency-tolerant RISC-V processor core written in SystemVerilog. It features a Thornton-style scoreboard and a 16-entry Reorder Buffer (ROB) that allow independent instructions to execute and complete out of program order behind long-latency multiply and divide operations, while committing strictly in order with precise trap handling.
+**ROBX** is a high-performance latency-tolerant RISC-V processor core written in SystemVerilog. It features a Thornton-style scoreboard and a 16-entry Reorder Buffer (ROB) that allow independent instructions to execute and complete out of program order behind long-latency multiply and divide operations, while committing strictly in order with precise trap handling.
 
 ---
 
@@ -22,7 +22,7 @@
 
 | | |
 | :--- | :--- |
-| **ISA** | RV32IM (`garuda_core.sv`) and RV64IM (`garuda64_core.sv`), Machine-mode |
+| **ISA** | RV32IM (`robx_core.sv`) and RV64IM (`robx64_core.sv`), Machine-mode |
 | **Execution Model** | In-order Issue, Out-of-Order Execution, In-Order Commit |
 | **Scoreboard** | 32-bit register busy tracking with forwarding and dependency resolution |
 | **Reorder Buffer** | 16-entry ROB with precise exception/trap support (`ecall`, `ebreak`) |
@@ -38,7 +38,7 @@
 - **Scoreboarded Latency Tolerance**: Independent integer instructions continue execution while multi-cycle hardware multiply/divide operations are in flight.
 - **In-Order Commit with Precise Traps**: A 16-entry Reorder Buffer ensures all architectural state updates and memory stores occur in program order, guaranteeing precise exception recovery on `ecall` and `ebreak`.
 - **Hardware Misaligned Memory Access**: Misaligned loads and stores are automatically handled across two cycles in hardware without software trap overhead.
-- **Dual RV32 / RV64 Implementations**: Fully verified 32-bit (`garuda_core`) and experimental 64-bit (`garuda64_core`) variants with dedicated datapaths and functional units.
+- **Dual RV32 / RV64 Implementations**: Fully verified 32-bit (`robx_core`) and experimental 64-bit (`robx64_core`) variants with dedicated datapaths and functional units.
 - **RVFI Formal Interface**: Integrated RISC-V Formal Interface (RVFI) tracing and golden model verification.
 - **Standardized Build System**: Zero-dependency Makefile with Verilator compilation and bare-metal benchmark support.
 
@@ -50,7 +50,7 @@ Synthesized and implemented with **AMD Vivado** targeting the **Digilent Arty A7
 
 | Component / Target | Slice LUTs | Logic LUTs | Memory LUTs | Registers (FF) | DSP48E1 | Block RAM | LUT Utilization |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Garuda Core (OOC)** | **8,794** | 8,622 | 172 | **8,001** | **12** | **0** | **13.9%** |
+| **ROBX Core (OOC)** | **8,794** | 8,622 | 172 | **8,001** | **12** | **0** | **13.9%** |
 
 - **Target Device**: Digilent Arty A7-100T (`xc7a100tcsg324-1`)
 - **Slice LUTs**: 8,794 (8,622 Logic, 172 Memory / LUTRAM) — 13.9% utilization (out of 63,400)
@@ -87,7 +87,7 @@ Detailed results, OoO statistics, compiler flags, and methodology: **[benchmarks
 
 ## Verification & Test Status
 
-Garuda includes a comprehensive regression suite tracked against `tests/expected.txt`. Run all tests with:
+ROBX includes a comprehensive regression suite tracked against `tests/expected.txt`. Run all tests with:
 
 ```bash
 make test    # or: ./run_tests.sh

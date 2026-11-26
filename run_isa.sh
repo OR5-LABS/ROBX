@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run_isa.sh -- build and run the OFFICIAL riscv-tests ISA suites on Garuda under Verilator.
+# run_isa.sh -- build and run the OFFICIAL riscv-tests ISA suites on ROBX under Verilator.
 set -uo pipefail
 cd "$(dirname "$0")"
 
@@ -31,7 +31,7 @@ mkdir -p sim "$B"
 
 skip_reason() {
   case "$1" in
-    fence_i) echo "needs self-modifying code: the test executes instructions it stores into .data, but the Garuda SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port" ;;
+    fence_i) echo "needs self-modifying code: the test executes instructions it stores into .data, but the ROBX SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port" ;;
     *) echo "" ;;
   esac
 }
@@ -51,18 +51,18 @@ build_sim() {
 
 need32=0; need64=0
 for s in $SUITES; do case "$s" in rv32*) need32=1 ;; rv64*) need64=1 ;; *) echo "ERROR: unknown suite $s"; exit 1 ;; esac; done
-[ $need32 = 1 ] && build_sim sim/tb_garuda_isa -I"$G" -Irtl \
+[ $need32 = 1 ] && build_sim sim/tb_robx_isa -I"$G" -Irtl \
   "$G/three_sipp_esr_pkg.sv" "$G/three_sipp_esr_alu.sv" "$G/three_sipp_esr_regfile.sv" \
   "$G/three_sipp_esr_muldiv.sv" "$G/three_sipp_esr_immgen.sv" "$G/three_sipp_esr_rvc.sv" \
-  rtl/garuda_core.sv rtl/garuda_soc.sv tb/tb_garuda_isa.sv
-[ $need64 = 1 ] && build_sim sim/tb_garuda64_isa -Irtl \
-  rtl/garuda64_core.sv rtl/garuda64_soc.sv tb/tb_garuda64_isa.sv
+  rtl/robx_core.sv rtl/robx_soc.sv tb/tb_robx_isa.sv
+[ $need64 = 1 ] && build_sim sim/tb_robx64_isa -Irtl \
+  rtl/robx64_core.sv rtl/robx64_soc.sv tb/tb_robx64_isa.sv
 
 pass=0; fail=0; skip=0; failed=""
 for s in $SUITES; do
   case "$s" in
-    rv32*) march=rv32im_zicsr; mabi=ilp32; ld=$ENV/link32.ld; dw=32; sim=./sim/tb_garuda_isa ;;
-    rv64*) march=rv64im;       mabi=lp64;  ld=$ENV/link64.ld; dw=64; sim=./sim/tb_garuda64_isa ;;
+    rv32*) march=rv32im_zicsr; mabi=ilp32; ld=$ENV/link32.ld; dw=32; sim=./sim/tb_robx_isa ;;
+    rv64*) march=rv64im;       mabi=lp64;  ld=$ENV/link64.ld; dw=64; sim=./sim/tb_robx64_isa ;;
   esac
   tests=$(awk -v v="${s}_sc_tests" '{ sub(/\r$/, "") }
       $1 == v { on = 1; sub(/^[^=]*=/, "") }
