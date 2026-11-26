@@ -1,5 +1,5 @@
-// tb_garuda_rob.sv — directed testbench for the Garuda REORDER BUFFER.
-//   vvp sim/tb_garuda_rob +IMEM=programs/build/garuda_rob.hex
+// tb_robx_rob.sv — directed testbench for the ROBX REORDER BUFFER.
+//   vvp sim/tb_robx_rob +IMEM=programs/build/robx_rob.hex
 //
 // Proves, from OUTSIDE the core, three things the ROB provides:
 //   (1) OUT-OF-ORDER COMPLETION: a younger single-cycle op fills its ROB entry
@@ -15,13 +15,13 @@
 // tohost == 1 (program self-check PASS) AND the external commit-order / precise
 // -trap observations must all hold -> [TB] PASS.
 `timescale 1ns/1ps
-module tb_garuda_rob;
+module tb_robx_rob;
   logic clk = 1'b0; always #5 clk = ~clk;
   logic rst;
   logic [31:0] tohost; logic tohost_we;
   logic rv; logic [31:0] rpc, rins, rval; logic rwe; logic [4:0] rrd;
 
-  garuda_soc dut(
+  robx_soc dut(
     .clk(clk), .rst(rst), .tohost(tohost), .tohost_we(tohost_we),
     .retire_valid(rv), .retire_pc(rpc), .retire_instr(rins),
     .retire_rd_we(rwe), .retire_rd(rrd), .retire_rd_val(rval)

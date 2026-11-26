@@ -1,5 +1,5 @@
 // ============================================================================
-// garuda64_soc.sv — RV64 SoC wrapper for garuda64_core.
+// robx64_soc.sv — RV64 SoC wrapper for robx64_core.
 //
 // Instruction memory: 32-bit instruction words, byte-addressed (word index =
 // addr[.. :2]).  Data memory: 64-bit-word DRAM with an 8-bit byte-enable, so
@@ -7,7 +7,7 @@
 //
 // Address map:  IMEM @0 · tohost @0x2000_0000 · DRAM @0x8000_0000.
 // ============================================================================
-module garuda64_soc #(
+module robx64_soc #(
   parameter int unsigned XLEN        = 64,
   parameter int unsigned IMEM_WORDS  = 8192,   // 32-bit instruction words
   parameter int unsigned DRAM_DWORDS = 8192,   // 64-bit data words
@@ -35,7 +35,7 @@ module garuda64_soc #(
   logic [7:0]      dmem_be;
 
   logic [31:0] sb_busy_mask, sb_ooo_count;
-  garuda64_core #(.XLEN(XLEN)) u_core (
+  robx64_core #(.XLEN(XLEN)) u_core (
     .clk(clk), .rst(rst),
     .imem_addr(imem_addr), .imem_rdata(imem_rdata),
     .dmem_addr(dmem_addr), .dmem_re(dmem_re), .dmem_we(dmem_we),

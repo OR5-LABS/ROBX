@@ -1,4 +1,4 @@
-# garuda_rename.S — directed microbenchmark isolating REGISTER RENAMING's win:
+# robx_rename.S — directed microbenchmark isolating REGISTER RENAMING's win:
 # removal of the WAW / WAR FALSE dependency that the pre-rename scoreboard
 # serialized on.
 #
@@ -21,12 +21,12 @@
 #   mul is still crunching. Same architectural result, far fewer cycles.
 #
 # This program is SELF-CHECKING (verifies the final accumulator against a hand-
-# computed value) AND is run under tb_garuda_perf to measure the cycle delta.
+# computed value) AND is run under tb_robx_perf to measure the cycle delta.
 #
 # NEGATIVE CONTROL for the perf claim: run the SAME hex on the pre-rename
 # (green) core vs. the rename core. The rename core must retire the SAME
 # instruction count with STRICTLY FEWER cycles; if renaming did nothing the two
-# cycle counts would be equal. (Also runnable with -DGARUDA_BPRED_OFF to show the
+# cycle counts would be equal. (Also runnable with -DROBX_BPRED_OFF to show the
 # win is from renaming, not the branch predictor: the back-edge here is trivially
 # predicted either way.)
 #

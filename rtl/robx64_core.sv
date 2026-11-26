@@ -1,11 +1,11 @@
 // ============================================================================
-// garuda64_core.sv — RV64 variant of the "Garuda" scoreboarded, OoO-retirement
+// robx64_core.sv — RV64 variant of the "ROBX" scoreboarded, OoO-retirement
 // core. XLEN=64. Self-contained: does NOT depend on the family's 32-bit three_sipp_esr
 // leaf cells (those are RV32-locked), so it cannot perturb the RV32 compliance
 // path. The 64-bit ALU, immediate generator, and multi-cycle mul/div unit are
 // inlined here.
 //
-// This is a widened, parameterizable sibling of garuda_core.sv. It keeps the
+// This is a widened, parameterizable sibling of robx_core.sv. It keeps the
 // same Thornton-style scoreboard: a per-architectural-register busy vector gates
 // issue, and long-latency mul/div retire OUT OF PROGRAM ORDER relative to the
 // younger independent ops that overtake them.
@@ -29,7 +29,7 @@
 // with a 2-beat sequence identical in spirit to the RV32 core's 4-byte version.
 // ============================================================================
 
-module garuda64_core #(
+module robx64_core #(
   parameter int unsigned XLEN     = 64,
   parameter logic [63:0] RESET_PC = 64'h0000_0000_0000_0000
 )(
@@ -279,7 +279,7 @@ module garuda64_core #(
   // ==========================================================================
   // Inline 64-bit multiply/divide unit
   // ==========================================================================
-  garuda64_muldiv #(.XLEN(XLEN)) u_mdu (
+  robx64_muldiv #(.XLEN(XLEN)) u_mdu (
     .clk(clk), .rst(rst),
     .start(mdu_start), .op(mdu_op), .word(mdu_word),
     .a(rs1_val), .b(rs2_val),
@@ -533,7 +533,7 @@ module garuda64_core #(
 endmodule
 
 // ============================================================================
-// garuda64_muldiv — parameterized (XLEN) multi-cycle multiply/divide unit with
+// robx64_muldiv — parameterized (XLEN) multi-cycle multiply/divide unit with
 // RV64 word (*W) support. MUL family latches a full 2*XLEN product in one cycle;
 // DIV family uses iterative shift-subtract over magnitudes.
 //
@@ -541,7 +541,7 @@ endmodule
 //   are taken from the low 32 bits (sign- or zero-extended per op), the result
 //   is computed in 32 bits, then sign-extended to XLEN.
 // ============================================================================
-module garuda64_muldiv #(
+module robx64_muldiv #(
   parameter int unsigned XLEN = 64
 )(
   input  logic              clk,
@@ -555,7 +555,7 @@ module garuda64_muldiv #(
   output logic              done,
   output logic [XLEN-1:0]   result
 );
-  // op encodings (must match garuda64_core::mop_e)
+  // op encodings (must match robx64_core::mop_e)
   localparam logic [2:0] M_MUL=3'd0, M_MULH=3'd1, M_MULHSU=3'd2, M_MULHU=3'd3,
                          M_DIV=3'd4, M_DIVU=3'd5, M_REM=3'd6, M_REMU=3'd7;
 

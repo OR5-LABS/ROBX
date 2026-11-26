@@ -1,15 +1,15 @@
-// tb_garuda64.sv — RV64 smoke testbench for the Garuda64 SoC.
-//   vvp sim/tb_garuda64 +IMEM=programs/build/garuda64_smoke.hex
+// tb_robx64.sv — RV64 smoke testbench for the ROBX64 SoC.
+//   vvp sim/tb_robx64 +IMEM=programs/build/robx64_smoke.hex
 // tohost == 1 -> PASS (checked value), any other value -> FAIL (code = failing
 // test id).
 `timescale 1ns/1ps
-module tb_garuda64;
+module tb_robx64;
   logic clk = 1'b0; always #5 clk = ~clk;
   logic rst;
   logic [63:0] tohost; logic tohost_we;
   logic rv; logic [63:0] rpc, rval; logic [31:0] rins; logic rwe; logic [4:0] rrd;
 
-  garuda64_soc #(.XLEN(64)) dut(
+  robx64_soc #(.XLEN(64)) dut(
     .clk(clk), .rst(rst), .tohost(tohost), .tohost_we(tohost_we),
     .retire_valid(rv), .retire_pc(rpc), .retire_instr(rins),
     .retire_rd_we(rwe), .retire_rd(rrd), .retire_rd_val(rval)

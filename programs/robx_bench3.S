@@ -1,4 +1,4 @@
-# garuda_bench3.S — isolates the branch-prediction win on an OoO core where the
+# robx_bench3.S — isolates the branch-prediction win on an OoO core where the
 # TRUE bottleneck is long-latency (MDU) throughput and branches sit BETWEEN the
 # long-latency ops.
 #

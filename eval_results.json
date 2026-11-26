@@ -1,5 +1,5 @@
 {
-  "core": "garuda",
+  "core": "robx",
   "description": "Scoreboarded out-of-order retirement RV32IM/RV64IM processor core",
   "verification_status": "PASS",
   "regression": {
@@ -95,11 +95,11 @@
     "skipped_tests": [
       {
         "test": "rv32ui-fence_i",
-        "reason": "needs self-modifying code: the test executes instructions it stores into .data, but the Garuda SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port"
+        "reason": "needs self-modifying code: the test executes instructions it stores into .data, but the ROBX SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port"
       },
       {
         "test": "rv64ui-fence_i",
-        "reason": "needs self-modifying code: the test executes instructions it stores into .data, but the Garuda SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port"
+        "reason": "needs self-modifying code: the test executes instructions it stores into .data, but the ROBX SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port"
       }
     ]
   }

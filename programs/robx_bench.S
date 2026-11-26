@@ -1,5 +1,5 @@
-# garuda_bench.S — branch-heavy directed benchmark for measuring the branch
-# predictor's effect on the Garuda OoO core.
+# robx_bench.S — branch-heavy directed benchmark for measuring the branch
+# predictor's effect on the ROBX OoO core.
 #
 # Structure: a doubly-nested loop with several *highly biased* conditional
 # branches whose operands are produced by a preceding MUL/DIV (long latency),

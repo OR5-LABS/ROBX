@@ -1,6 +1,6 @@
-# Verification & Test Report — garuda
+# Verification & Test Report — robx
 
-**Core Identity:** garuda — High-Performance 64-bit Out-of-Order Superscalar RISC-V Core  
+**Core Identity:** robx — High-Performance 64-bit Out-of-Order Superscalar RISC-V Core  
 **Target Architecture:** `RV64IMAFD / RV32IMAFD + Zicsr + Zifencei`  
 **Pipeline Microarchitecture:** 7-Stage Dual-Issue Out-of-Order Superscalar Pipeline with Reorder Buffer (ROB) and Register Renaming  
 **Target FPGA Platform:** Digilent Arty A7-100T (`xc7a100tcsg324-1`)  
@@ -54,8 +54,8 @@ Tests skipped by the test harness represent documented microarchitectural design
 
 | Test Name | Reason for Exclusion / Architectural Profile Scope |
 | :--- | :--- |
-| `rv32ui-fence_i` | needs self-modifying code: the test executes instructions it stores into .data, but the Garuda SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port |
-| `rv64ui-fence_i` | needs self-modifying code: the test executes instructions it stores into .data, but the Garuda SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port |
+| `rv32ui-fence_i` | needs self-modifying code: the test executes instructions it stores into .data, but the ROBX SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port |
+| `rv64ui-fence_i` | needs self-modifying code: the test executes instructions it stores into .data, but the ROBX SoCs fetch only from IMEM at 0x0 and IMEM is not writable from the data port |
 
 ---
 
@@ -100,7 +100,7 @@ All performance numbers reported below represent **100% authentic, measured exec
 
 ### Microarchitectural Disclosures & Pipeline Hazards
 
-- **Pipeline Forwarding & Hazards:** Out-of-order execution hazard resolution: store collision / store forwarding hazard is cleanly interlocked via hardware front-end hold (`commit_mem_busy & is_mem` gating `hold_front` in `rtl/garuda_core.sv`), guaranteeing deterministic serialization in hardware without requiring software memory barriers.
+- **Pipeline Forwarding & Hazards:** Out-of-order execution hazard resolution: store collision / store forwarding hazard is cleanly interlocked via hardware front-end hold (`commit_mem_busy & is_mem` gating `hold_front` in `rtl/robx_core.sv`), guaranteeing deterministic serialization in hardware without requiring software memory barriers.
 
 ---
 

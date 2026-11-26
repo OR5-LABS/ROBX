@@ -1,4 +1,4 @@
-/* link32.ld -- riscv-tests layout for garuda_soc (RV32).
+/* link32.ld -- riscv-tests layout for robx_soc (RV32).
    Code in IMEM at 0x0 (reset PC), data in DRAM at 0x8000_0000. */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
