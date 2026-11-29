@@ -5,7 +5,7 @@
 SHELL := /usr/bin/env bash
 PYTHON ?= python3
 
-.PHONY: all sim bench coremark dhrystone test isa arch debug rob perf rvfi clean help
+.PHONY: all sim bench coremark dhrystone test isa arch debug rob perf rvfi clean help formal cocotb rand-cosim coverage
 
 all: sim
 
@@ -61,3 +61,17 @@ help:
 	@echo "  make perf       - Run Scoreboard performance verification"
 	@echo "  make rvfi       - Run RISC-V Formal Interface trace verification"
 	@echo "  make clean      - Clean all build and simulation artifacts"
+
+formal:
+	chmod +x formal/run_formal.sh && ./formal/run_formal.sh
+
+cocotb:
+	mkdir -p sim
+	$(MAKE) -C dv/cocotb VLT_VERSION=5.049
+
+rand-cosim:
+	python3 dv/riscv_dv/gen_and_cosim.py --seeds 5
+
+coverage:
+	./tests/run_coverage.sh
+

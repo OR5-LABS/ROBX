@@ -1,0 +1,20 @@
+[options]
+mode bmc
+depth 25
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal -sv three_sipp_esr_pkg.sv three_sipp_esr_alu.sv three_sipp_esr_regfile.sv three_sipp_esr_muldiv.sv three_sipp_esr_immgen.sv three_sipp_esr_rvc.sv robx_core.sv robx_formal.sv
+prep -top robx_formal
+
+[files]
+shared/three_sipp_esr/rtl/three_sipp_esr_pkg.sv
+shared/three_sipp_esr/rtl/three_sipp_esr_alu.sv
+shared/three_sipp_esr/rtl/three_sipp_esr_regfile.sv
+shared/three_sipp_esr/rtl/three_sipp_esr_muldiv.sv
+shared/three_sipp_esr/rtl/three_sipp_esr_immgen.sv
+shared/three_sipp_esr/rtl/three_sipp_esr_rvc.sv
+rtl/robx_core.sv
+formal/robx_formal.sv

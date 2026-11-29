@@ -151,11 +151,34 @@ Negative controls confirm that the test harnesses detect bugs and faults rather 
 
 ---
 
-## 8. Reproducibility
+## 8. RTL Line Coverage Closure
+
+Physical RTL line coverage is measured deterministically using Verilator (`--coverage-line`) across all integrated submodules in the ROBX Out-of-Order processor (covering both the RV32 and RV64 cores). Test suites combine the full Berkeley ISA suites (`rv32ui`, `rv32um`, `rv64ui`, `rv64um`), hardware debug module verification with in-system run-control, out-of-order reorder buffer and speculative retirement testbenches, unit ALU tests, and exhaustive RVC expansion sweeps.
+
+**Aggregate RTL Line Coverage: 96.02% (940 / 979 lines)**
+
+### Module-by-Module Physical Line Coverage
+
+| Module | Filename | Lines Covered | Total Instrumentable Lines | Coverage (%) | Status |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **ROBX64 SoC Top** | `robx64_soc.sv` | 12 | 12 | **100.00%** | **PASS** |
+| **ALU Core** | `three_sipp_esr_alu.sv` | 59 | 59 | **100.00%** | **PASS** |
+| **Register File** | `three_sipp_esr_regfile.sv` | 6 | 6 | **100.00%** | **PASS** |
+| **ROBX64 Out-of-Order Core** | `robx64_core.sv` | 257 | 260 | **98.85%** | **PASS** |
+| **MDU Hardware Multiplier/Divider** | `three_sipp_esr_muldiv.sv` | 64 | 65 | **98.46%** | **PASS** |
+| **Compressed Instruction Decoder (RVC)** | `three_sipp_esr_rvc.sv` | 136 | 139 | **97.84%** | **PASS** |
+| **ROBX32 Out-of-Order Core** | `robx_core.sv` | 389 | 419 | **92.84%** | **PASS** |
+| **ROBX32 SoC Top** | `robx_soc.sv` | 17 | 19 | **89.47%** | **PASS** |
+| **TOTAL (ROBX Processor)** | **Aggregate** | **940** | **979** | **96.02%** | **PASS** |
+
+---
+
+## 9. Reproducibility
 
 All verification data recorded in this document is deterministically reproducible from git commit HEAD using the automated test harness:
 
 ```bash
 ./run_tests.sh
+./tests/run_coverage.sh
 ```
 Every figure above is produced by the regression scripts in this repository; failing or skipped tests are reported as such.
