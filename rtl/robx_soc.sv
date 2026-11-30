@@ -1,5 +1,5 @@
 // ============================================================================
-// robx_soc.sv — "ROBX" (Vishnu's celestial mount): the scoreboarded core.
+// robx_soc.sv — "ROBX": the scoreboarded core.
 //
 // ROBX is the OR5 family's OUT-OF-ORDER-groundwork class. Its DISTINCT
 // core (robx_core, NOT three_sipp_esr_core) is a from-scratch RV32IM pipeline with

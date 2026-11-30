@@ -1,5 +1,5 @@
 // ============================================================================
-// robx_core.sv — "ROBX" (Vishnu's celestial mount): a scoreboarded RV32IM
+// robx_core.sv — "ROBX": a scoreboarded RV32IM
 // core with OUT-OF-ORDER execution and a REORDER BUFFER (ROB) giving
 // IN-ORDER COMMIT / PRECISE ARCHITECTURAL STATE.
 //
