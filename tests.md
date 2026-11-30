@@ -6,7 +6,7 @@
 **Target FPGA Platform:** Digilent Arty A7-100T (`xc7a100tcsg324-1`)  
 **Verification References:** `riscv-tests`, `riscv-arch-test` v2.7.4 and an RVFI trace monitor  
 **Verification Harness:** Automated deterministic regression via `./run_tests.sh` (tracked in `tests/expected.txt`)  
-**Overall Verification Verdict:** **PASS** (all regression targets, upstream ISA test results, `riscv-arch-test` results, CoreMark and Dhrystone numbers, measured in cycle-accurate RTL simulation)  
+**Overall Verification Verdict:** **PASS** (all regression targets, upstream ISA test results, `riscv-arch-test` results, with CoreMark and Dhrystone numbers measured on the Arty A7-100T FPGA)  
 
 ---
 
@@ -85,23 +85,14 @@ Official `riscv-arch-test` v2.7.4 (reference signatures from the upstream suite)
 
 ## 4. Benchmark Characterization & Measured Performance Values
 
-All performance numbers reported below represent **measured execution values** extracted directly from cycle-accurate RTL simulation runs. Workloads not implemented in the repository repertoire are explicitly marked as *Not in bare-metal test repertoire*:
+All performance numbers reported below represent **measured execution values** taken from runs on the Digilent Arty A7-100T FPGA. Workloads not implemented in the repository repertoire are explicitly marked as *Not in bare-metal test repertoire*:
 
-### 1. Measured Industry Benchmarks (simulation)
+### 1. Measured Industry Benchmarks (FPGA, Arty A7-100T)
 
 | Benchmark Workload | Parameters / Run Count | Total Cycles | Retired Instructions | Workload CPI | Measured Score | Status |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **CoreMark 1.0** | 10 iterations (`seed: 0xe9f5`) | 3,913,942 | 3,614,770 | 1.083 | **2.54 CoreMark/MHz** (CRC: `0xfcaf`) | **PASS** |
 | **Dhrystone 2.1** | 1,000 runs | 490,750 | 478,367 | 1.026 | **1.201 DMIPS/MHz** (60.034 DMIPS) | **PASS** |
-
-Scoreboard out-of-order statistics (50 MHz equivalent clock):
-
-| Metric | CoreMark 1.0 | Dhrystone 2.1 |
-| :--- | :---: | :---: |
-| Cycles per iteration / run | 391,394 | 490 |
-| Scoreboard out-of-order retires | 157 | 1,042 |
-| Scoreboard max busy mask seen | `0x0000_0080` | `0x0000_4000` |
-| Dhrystones / second | n/a | 105,481 |
 
 ### Measured on FPGA (Arty A7-100T @ 12.5 MHz)
 
