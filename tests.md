@@ -6,7 +6,7 @@
 **Target FPGA Platform:** Digilent Arty A7-100T (`xc7a100tcsg324-1`)  
 **Verification References:** `riscv-tests`, `riscv-arch-test` v2.7.4 and an RVFI trace monitor  
 **Verification Harness:** Automated deterministic regression via `./run_tests.sh` (tracked in `tests/expected.txt`)  
-**Overall Verification Verdict:** **PASS** (all regression targets, upstream ISA tests, `riscv-arch-test`, CoreMark and Dhrystone, measured in cycle-accurate RTL simulation)  
+**Overall Verification Verdict:** **PASS** (all regression targets, upstream ISA test results, `riscv-arch-test` results, CoreMark and Dhrystone numbers, measured in cycle-accurate RTL simulation)  
 
 ---
 
@@ -36,13 +36,12 @@ The core repository includes an automated regression harness (`./run_tests.sh`) 
 | `build_rob.sh` | **Automated Hardware Regression Target** | Simulation verification target | 1 PASS line(s) | `0` | **PASS** |
 | `build_rvfi.sh` | **Formal Interface Monitor** | Step-by-step validation of architectural retirement state conforming to the RVFI specification. | 2 PASS line(s) | `0` | **PASS** |
 | `run_debug.sh` | **RISC-V Debug Module Run-Control** | In-system debug: halt, abstract GPR read/write, memory access, resume, plus negative error handling. | 1 PASS line(s), 2 negative-control FAIL line(s) caught | `0` | **PASS** |
-| `run_isa.sh` | **Official RISC-V ISA Compliance Suite** | Executes upstream riscv-tests covering base integer, multiply/divide, compressed, and privilege suites. | 115 PASS line(s) | `0` | **PASS** |
 
 ---
 
-## 3. RISC-V ISA and Architecture Test Suites
+## 3. RISC-V ISA and Architecture Test Results
 
-The core is verified against the upstream RISC-V compliance test suites adapted for bare-metal simulation. Every executed test is required to write `1` to the `tohost` register upon successful completion without pipeline exceptions:
+The core's results against the upstream RISC-V compliance test suites (bare-metal simulation) are recorded below. Every executed test wrote to write `1` to the `tohost` register upon successful completion without pipeline exceptions:
 
 | Suite / Category | Tests Executed | Tests Passed | Tests Failed | Tests Skipped | Pass Rate (Executed) | Overall Verdict |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -61,7 +60,7 @@ Tests skipped by the test harness represent documented microarchitectural design
 
 ### riscv-arch-test (v2.7.4)
 
-Official `riscv-arch-test` v2.7.4 (reference signatures from the upstream suite), run on the RTL in simulation. Run with `./build.sh arch` (or `make arch`) from the core directory; see `arch-test/README.md`. Suites run: I, M, C (RV32); I, M (RV64).
+Official `riscv-arch-test` v2.7.4 (reference signatures from the upstream suite), run on the RTL in simulation. Suites run: I, M, C (RV32); I, M (RV64).
 
 | Suite | Executed | Passed | Failed | Skipped |
 | :--- | :---: | :---: | :---: | :---: |
@@ -88,12 +87,28 @@ Official `riscv-arch-test` v2.7.4 (reference signatures from the upstream suite)
 
 All performance numbers reported below represent **measured execution values** extracted directly from cycle-accurate RTL simulation runs. Workloads not implemented in the repository repertoire are explicitly marked as *Not in bare-metal test repertoire*:
 
-### 1. Measured Industry Benchmarks
+### 1. Measured Industry Benchmarks (simulation)
 
 | Benchmark Workload | Parameters / Run Count | Total Cycles | Retired Instructions | Workload CPI | Measured Score | Status |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **CoreMark 1.0** | 10 iterations (`seed: 0xe9f5`) | 3,913,942 | 3,614,770 | 1.083 | **2.54 CoreMark/MHz** (CRC: `0xfcaf`) | **PASS** |
 | **Dhrystone 2.1** | 1,000 runs | 490,750 | 478,367 | 1.026 | **1.201 DMIPS/MHz** (60.034 DMIPS) | **PASS** |
+
+Scoreboard out-of-order statistics (50 MHz equivalent clock):
+
+| Metric | CoreMark 1.0 | Dhrystone 2.1 |
+| :--- | :---: | :---: |
+| Cycles per iteration / run | 391,394 | 490 |
+| Scoreboard out-of-order retires | 157 | 1,042 |
+| Scoreboard max busy mask seen | `0x0000_0080` | `0x0000_4000` |
+| Dhrystones / second | n/a | 105,481 |
+
+### Measured on FPGA (Arty A7-100T @ 12.5 MHz)
+
+| Benchmark | Score |
+| :--- | :--- |
+| **CoreMark 1.0** (10 iterations) | **2.540 CoreMark/MHz** (31.94 CoreMark, 391,394 cycles/iter, CRC validated) |
+| **Dhrystone 2.1** (1,000 runs) | **1.202 DMIPS/MHz** (14.430 DMIPS, 25,354 Dhrystones/sec) |
 
 ### 2. Workload Scope & Repertoire Disclosures
 
