@@ -14,7 +14,7 @@
 
 ---
 
-**ROBX** is a high-performance latency-tolerant RISC-V processor core written in SystemVerilog. It features a Thornton-style scoreboard and a 16-entry Reorder Buffer (ROB) that allow independent instructions to execute and complete out of program order behind long-latency multiply and divide operations, while committing strictly in order with precise trap handling.
+A compact, scoreboarded **RV32IM / RV64IM** core written in SystemVerilog. A Thornton-style scoreboard and a 16-entry Reorder Buffer (ROB) let independent instructions execute and complete out of program order behind long-latency multiply and divide operations, while committing strictly in order with precise trap handling.
 
 ---
 
@@ -23,24 +23,22 @@
 | | |
 | :--- | :--- |
 | **ISA** | RV32IM (`robx_core.sv`) and RV64IM (`robx64_core.sv`), Machine-mode |
-| **Execution Model** | In-order Issue, Out-of-Order Execution, In-Order Commit |
+| **Microarchitecture** | In-order issue, out-of-order execution, in-order commit |
 | **Scoreboard** | 32-bit register busy tracking with forwarding and dependency resolution |
 | **Reorder Buffer** | 16-entry ROB with precise exception/trap support (`ecall`, `ebreak`) |
 | **Memory Architecture** | Harvard: 32 KB IMEM (`0x0000_0000`), 32 KB DRAM (`0x8000_0000`) |
-| **Simulation** | Native Verilator 5.0+ cycle-accurate simulation |
-| **Compliance** | 115 official RISC-V ISA tests passing (100% pass rate) |
 | **Target FPGA** | Digilent Arty A7-100T (`xc7a100tcsg324-1`) |
 
 ---
 
-## Key Features
+## Features
 
-- **Scoreboarded Latency Tolerance**: Independent integer instructions continue execution while multi-cycle hardware multiply/divide operations are in flight.
-- **In-Order Commit with Precise Traps**: A 16-entry Reorder Buffer ensures all architectural state updates and memory stores occur in program order, guaranteeing precise exception recovery on `ecall` and `ebreak`.
-- **Hardware Misaligned Memory Access**: Misaligned loads and stores are automatically handled across two cycles in hardware without software trap overhead.
-- **Dual RV32 / RV64 Implementations**: Fully verified 32-bit (`robx_core`) and experimental 64-bit (`robx64_core`) variants with dedicated datapaths and functional units.
-- **RVFI Formal Interface**: Integrated RISC-V Formal Interface (RVFI) tracing and golden model verification.
-- **Standardized Build System**: Zero-dependency Makefile with Verilator compilation and bare-metal benchmark support.
+- **Scoreboarded Latency Tolerance:** Independent integer instructions continue execution while multi-cycle hardware multiply/divide operations are in flight
+- **In-Order Commit with Precise Traps:** A 16-entry ROB ensures all architectural state updates and memory stores occur in program order, guaranteeing precise exception recovery on `ecall` and `ebreak`
+- **Hardware Misaligned Memory Access:** Misaligned loads and stores are handled across two cycles in hardware without software trap overhead
+- **Dual RV32 / RV64 Implementations:** 32-bit (`robx_core`) and experimental 64-bit (`robx64_core`) variants with dedicated datapaths and functional units
+- **RVFI Interface:** Integrated RISC-V Formal Interface (RVFI) tracing and golden model verification
+- **Standardized Build System:** Zero-dependency Makefile with Icarus Verilog / Verilator flows
 
 ---
 
@@ -48,90 +46,85 @@
 
 Synthesized and implemented with **AMD Vivado** targeting the **Digilent Arty A7-100T** FPGA (`xc7a100tcsg324-1`).
 
-| Component / Target | Slice LUTs | Logic LUTs | Memory LUTs | Registers (FF) | DSP48E1 | Block RAM | LUT Utilization |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **ROBX Core (OOC)** | **8,794** | 8,622 | 172 | **8,001** | **12** | **0** | **13.9%** |
-
-- **Target Device**: Digilent Arty A7-100T (`xc7a100tcsg324-1`)
-- **Slice LUTs**: 8,794 (8,622 Logic, 172 Memory / LUTRAM) — 13.9% utilization (out of 63,400)
-- **Flip-Flops (Registers)**: 8,001
-- **DSP Slices (DSP48E1)**: 12
-- **Block RAM**: 0 BRAM
+| Configuration | LUTs | BRAM | DSP |
+| :--- | :---: | :---: | :---: |
+| **ROBX Core** (OOC) | 8,794 | 0 | 12 |
 
 ---
 
 ## Benchmark Metrics
 
-Measured in cycle-accurate Verilator simulation and bare-metal execution on physical FPGA silicon targeting the **Digilent Arty A7-100T** (`xc7a100tcsg324-1`).
+Measured on FPGA **Arty A7-100T**.
 
-| Benchmark | Simulation (Verilator) | FPGA (Arty A7-100T @ 12.5 MHz) |
+| Benchmark | FPGA (Arty A7-100T @ 12.5 MHz) |
+| :--- | :--- |
+| **CoreMark 1.0** (10 iterations) | **2.540 CoreMark/MHz** |
+| **Dhrystone 2.1** (1,000 runs) | **1.202 DMIPS/MHz** |
+
+Detailed results: **[tests.md](tests.md)**
+
+---
+
+## Requirements
+
+| Tool | Version | Purpose |
 | :--- | :--- | :--- |
-| **CoreMark 1.0** (10 iterations) | **2.54 CoreMark/MHz** (391,394 cycles/iter, 157 OoO retires, CRC Validated) | **2.540 CoreMark/MHz** (31.94 CoreMark, 391,394 cycles/iter, CRC Validated) |
-| **Dhrystone 2.1** (1,000 runs) | **1.20 DMIPS/MHz** (490 cycles/run, 1,042 OoO retires, 105,481 Dhrystones/sec @ 50 MHz) | **1.202 DMIPS/MHz** (14.430 DMIPS, 25,354 Dhrystones/sec @ 12.5 MHz) |
+| **Icarus Verilog** | 12.0 or later | Core simulation (`iverilog` / `vvp`) |
+| **Verilator** | 5.020 or later | Debug and RVFI testbenches |
+| **Python** | 3.x | Test-program builders |
+| **RISC-V GCC** | `riscv-none-elf-*` or `riscv64-unknown-elf-*` with `rv32im`/`ilp32` support | Compiling test programs |
+| **Vivado** | 2023.2 or later *(optional)* | FPGA synthesis for Digilent Arty A7-100T (xc7a100tcsg324-1) |
 
-```bash
-# Run CoreMark simulation
-cd coremark && ./run_coremark_10.sh
-
-# Run Dhrystone simulation
-cd dhrystone && ./run_dhrystone.sh
-
-# Build & run benchmarks on physical Arty A7-100T FPGA
-cd coremark && ./run_coremark_arty.sh
-cd dhrystone && ./run_dhrystone_arty.sh
-```
-
-Detailed results, OoO statistics, compiler flags, and methodology: **[benchmarks.md](benchmarks.md)**
+Set `RISCV_TC=/path/to/toolchain/bin` to point at a non-`PATH` toolchain.
 
 ---
 
-## Verification & Test Status
+## Build & Test
 
-ROBX includes a comprehensive regression suite tracked against `tests/expected.txt`. Run all tests with:
+### Makefile targets
 
 ```bash
-make test    # or: ./run_tests.sh
+make sim          # compile RTL + run self-checking smoke test
+make test         # full regression suite (run_tests.sh)
+make debug        # RISC-V Debug Module verification
+make rob          # ROB commit order and trap flush verification
+make perf         # scoreboard performance verification
+make rvfi         # RISC-V Formal Interface trace verification
+make clean        # remove simulation and build artifacts
+make help         # list all targets
 ```
 
-| Suite | Status | Details |
-| :--- | :---: | :--- |
-| `build.sh` | **PASS** | RV32IM SoC smoke test with scoreboard activity check |
-| `build64.sh` | **PASS** | RV64IM experimental core smoke test in Verilator |
-| `build_perf.sh` | **PASS** | Scoreboard latency-tolerance & multicycle performance test |
-| `build_rob.sh` | **PASS** | Reorder buffer in-order commit and precise trap flush test |
-| `build_rvfi.sh` | **PASS** | Dual-channel RVFI trace checker + negative control |
-| `run_debug.sh` | **PASS** | RISC-V Debug halt/resume + negative control (2 expected fails) |
-| `run_isa.sh` | **PASS** | 115 official riscv-tests (rv32ui, rv32um, rv64ui, rv64um) |
+### Scripts
 
-Detailed test logs and ISA test matrices are documented in [tests.md](tests.md).
+```bash
+./build.sh            # RV32IM SoC smoke test
+./build64.sh          # RV64IM experimental core smoke test
+./build_rob.sh        # ROB in-order commit and precise trap flush test
+./build_perf.sh       # scoreboard latency-tolerance test
+./build_rvfi.sh       # RVFI trace checker + negative control
+./run_debug.sh        # RISC-V Debug halt/resume + negative control
+./run_tests.sh        # full regression checked against tests/expected.txt
+```
+
+For in depth results and per-test details: **[tests.md](tests.md)**.
 
 ---
 
-## Quick Start
+## Repository Layout
 
-### Prerequisites
-- **Verilator** (v5.020 or newer)
-- **RISC-V GNU Toolchain** (`riscv64-unknown-elf-gcc` or `riscv-none-elf-gcc` with `rv32im`/`ilp32` support)
-- **Python 3**
-- **Vivado (Optional)** (v2023.2 or newer for Arty A7-100T FPGA synthesis)
-
-### Running Simulation & Benchmarks
-
-```bash
-# Build simulator and run baseline smoke test
-make sim
-
-# Run all regression tests
-make test
-
-# Run CoreMark 1.0 benchmark
-make coremark
-
-# Run Dhrystone 2.1 benchmark
-make dhrystone
-
-# Run both benchmarks
-make bench
+```
+ROBX/
+├── Makefile                    top-level build & test entry point
+├── build*.sh, run_debug.sh     simulation & test drivers
+├── run_tests.sh                regression runner (checks tests/expected.txt)
+├── tests.md                    verification & test report
+├── rtl/                        robx_core / robx64_core and SoC wrappers
+├── tb/                         testbenches
+├── tests/                      regression baseline and helpers
+├── programs/                   assembly test programs
+├── formal/                     riscv-formal wrapper and configuration
+├── shared/                     vendored leaf cells and software utilities
+└── docs/                       design notes
 ```
 
 ---

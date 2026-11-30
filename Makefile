@@ -5,29 +5,15 @@
 SHELL := /usr/bin/env bash
 PYTHON ?= python3
 
-.PHONY: all sim bench coremark dhrystone test isa arch debug rob perf rvfi clean help
+.PHONY: all sim test debug rob perf rvfi clean help
 
 all: sim
 
 sim:
 	./build.sh
 
-bench: coremark dhrystone
-
-coremark:
-	cd coremark && ./run_coremark.sh
-
-dhrystone:
-	cd dhrystone && ./run_dhrystone.sh
-
 test:
 	./run_tests.sh
-
-isa:
-	./run_isa.sh
-
-arch:
-	./build.sh arch
 
 debug:
 	./run_debug.sh
@@ -43,19 +29,13 @@ rvfi:
 
 clean:
 	rm -rf obj_dir sim
-	rm -rf programs/build tests/isa/build
-	rm -f coremark/src/*.elf coremark/src/*.bin coremark/src/*.hex coremark/src/*.log coremark/src/*.s
-	rm -f dhrystone/src/*.elf dhrystone/src/*.bin dhrystone/src/*.hex dhrystone/src/*.log
+	rm -rf programs/build
 
 help:
 	@echo "ROBX Build System"
 	@echo "Targets:"
 	@echo "  make sim        - Run baseline smoke test in Verilator"
-	@echo "  make bench      - Run CoreMark and Dhrystone benchmarks"
-	@echo "  make coremark   - Run CoreMark 1.0 bare-metal benchmark"
-	@echo "  make dhrystone  - Run Dhrystone 2.1 bare-metal benchmark"
 	@echo "  make test       - Run full regression suite (run_tests.sh)"
-	@echo "  make isa        - Run official RISC-V ISA tests (rv32ui, rv32um, rv64ui, rv64um)"
 	@echo "  make debug      - Run RISC-V Debug Module verification suite"
 	@echo "  make rob        - Run ROB commit order and trap flush verification"
 	@echo "  make perf       - Run Scoreboard performance verification"
