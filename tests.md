@@ -1,8 +1,8 @@
 # Verification & Test Report — robx
 
-**Core Identity:** robx — High-Performance 64-bit Out-of-Order Superscalar RISC-V Core  
-**Target Architecture:** `RV64IMAFD / RV32IMAFD + Zicsr + Zifencei`  
-**Pipeline Microarchitecture:** 7-Stage Dual-Issue Out-of-Order Superscalar Pipeline with Reorder Buffer (ROB) and Register Renaming  
+**Core Identity:** robx — Scoreboarded Out-of-Order Retirement RISC-V Core (RV32IM / RV64IM)  
+**Target Architecture:** `RV32IM` (`robx_core`) and `RV64IM` (`robx64_core`), Machine-mode, no CSR file, no F/D  
+**Pipeline Microarchitecture:** Single-issue in-order issue, out-of-order execution and completion, in-order commit through a 16-entry Reorder Buffer (ROB) with a scoreboard (no register renaming)  
 **Target FPGA Platform:** Digilent Arty A7-100T (`xc7a100tcsg324-1`)  
 **Verification References:** `riscv-tests`, `riscv-arch-test` v2.7.4 and an RVFI trace monitor  
 **Verification Harness:** Automated deterministic regression via `./run_tests.sh` (tracked in `tests/expected.txt`)  
@@ -125,18 +125,17 @@ Scoreboard out-of-order statistics (50 MHz equivalent clock):
 
 | Instruction / Hazard Category | Architectural Latency Budget | Observed Execution Latency | Bypass / Resolution Mechanism | Status |
 | :--- | :--- | :--- | :--- | :---: |
-| **Integer ALU & Shifts** | `1.00 cyc` (0.50 cyc dual-issue if superscalar) | `1.00 cyc` | Single-cycle execution datapath | **PASS** |
-| **RAW Dependent ALU Chain** | `1.00 cyc (Bypassed)` | `1.00 cyc` | Full WB->EX / MEM->EX operand forwarding | **PASS** |
+| **Integer ALU & Shifts** | `1.00 cyc` | `1.00 cyc` | Single-cycle execution datapath | **PASS** |
+| **RAW Dependent ALU Chain** | `1.00 cyc (Bypassed)` | `1.00 cyc` | Scoreboard: consumer waits until the producer commits from the ROB head | **PASS** |
 | **Upper Immediate (LUI, AUIPC)** | `1.00 cyc` | `1.00 cyc` | Single-cycle decode/execute datapath | **PASS** |
 | **Conditional Branch (Fall-Through)** | `1.00 cyc` | `1.00 cyc` | Zero-bubble fall-through execution | **PASS** |
-| **Conditional Branch (Taken)** | `1.00 - 2.00 cyc` | `1.00 - 2.00 cyc` | Pipeline squash and branch target redirection | **PASS** |
+| **Conditional Branch (Taken)** | `1.00 - 2.00 cyc` | `1.00 - 2.00 cyc` | Redirect and ROB flush of younger entries | **PASS** |
 | **Unconditional Jump (JAL, JALR)** | `1.00 - 2.00 cyc` | `1.00 - 2.00 cyc` | Direct target address calculation | **PASS** |
 | **Load Throughput (0-wait SRAM)** | `1.00 cyc` | `1.00 cyc` | Synchronous single-cycle memory interface | **PASS** |
-| **Load-Use Data Hazard** | `1.00 - 2.00 cyc` | `1.00 - 2.00 cyc` | Hardware interlock stall / forwarding bypass | **PASS** |
-| **Store Throughput** | `1.00 cyc` | `1.00 cyc` | Buffered non-blocking write interface | **PASS** |
-| **CSR Read / Write Access** | `1.00 - 2.00 cyc` | `1.00 - 2.00 cyc` | Direct CSR register file bypass | **PASS** |
+| **Load-Use Data Hazard** | `1.00 - 2.00 cyc` | `1.00 - 2.00 cyc` | Scoreboard interlock until the load commits | **PASS** |
+| **Store Throughput** | `1.00 cyc` | `1.00 cyc` | Store performed at ROB commit | **PASS** |
 | **Hardware Multiplier** | `1.00 - 3.00 cyc (DSP backed)` | `1.00 - 3.00 cyc` | Dedicated hardware DSP multiplier | **PASS** |
-| **Hardware Divider / Remainder** | `32 - 64 cyc` | `32 - 64 cyc` | Radix-2 iterative division unit | **PASS** |
+| **Hardware Divider / Remainder** | `32 - 64 cyc` | `32 - 64 cyc` | Iterative shift-subtract division unit (MDU) | **PASS** |
 
 ### Microarchitectural Disclosures & Pipeline Hazards
 
