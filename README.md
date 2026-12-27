@@ -14,8 +14,6 @@
 
 Independent instructions execute and complete out of program order behind long multiply and divide operations, and commit strictly in order.
 
-A compact, scoreboarded **RV32IM / RV64IM** core written in SystemVerilog. A Thornton-style scoreboard and a 16-entry Reorder Buffer (ROB) let independent instructions execute and complete out of program order behind long-latency multiply and divide operations, while committing strictly in order with precise trap handling.
-
 ---
 
 ## Overview
