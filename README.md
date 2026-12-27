@@ -12,7 +12,7 @@
 
 </div>
 
----
+Independent instructions execute and complete out of program order behind long multiply and divide operations, and commit strictly in order.
 
 A compact, scoreboarded **RV32IM / RV64IM** core written in SystemVerilog. A Thornton-style scoreboard and a 16-entry Reorder Buffer (ROB) let independent instructions execute and complete out of program order behind long-latency multiply and divide operations, while committing strictly in order with precise trap handling.
 
@@ -33,18 +33,16 @@ A compact, scoreboarded **RV32IM / RV64IM** core written in SystemVerilog. A Tho
 
 ## Features
 
-- **Scoreboarded Latency Tolerance:** Independent integer instructions continue execution while multi-cycle hardware multiply/divide operations are in flight
-- **In-Order Commit with Precise Traps:** A 16-entry ROB ensures all architectural state updates and memory stores occur in program order, guaranteeing precise exception recovery on `ecall` and `ebreak`
-- **Hardware Misaligned Memory Access:** Misaligned loads and stores are handled across two cycles in hardware without software trap overhead
-- **Dual RV32 / RV64 Implementations:** 32-bit (`robx_core`) and experimental 64-bit (`robx64_core`) variants with dedicated datapaths and functional units
-- **RVFI Interface:** Integrated RISC-V Formal Interface (RVFI) tracing and golden model verification
-- **Standardized Build System:** Zero-dependency Makefile with Icarus Verilog / Verilator flows
+- **Latency tolerance:** independent integer instructions continue while a multiply or divide is in flight
+- **Misaligned loads and stores** complete in hardware in two cycles, without a trap
+- **64-bit variant:** `robx64_core` is experimental
+- **Verification port:** RISC-V Formal Interface (RVFI) trace
 
 ---
 
 ## Resource Utilization
 
-Synthesized and implemented with **AMD Vivado** targeting the **Digilent Arty A7-100T** FPGA (`xc7a100tcsg324-1`).
+Synthesized and implemented with **AMD Vivado** for the `xc7a100tcsg324-1`.
 
 | Configuration | LUTs | BRAM | DSP |
 | :--- | :---: | :---: | :---: |
@@ -56,7 +54,7 @@ Synthesized and implemented with **AMD Vivado** targeting the **Digilent Arty A7
 
 Measured on FPGA **Arty A7-100T**.
 
-| Benchmark | FPGA (Arty A7-100T @ 12.5 MHz) |
+| Benchmark | At 12.5 MHz |
 | :--- | :--- |
 | **CoreMark 1.0** (10 iterations) | **2.540 CoreMark/MHz** |
 | **Dhrystone 2.1** (1,000 runs) | **1.202 DMIPS/MHz** |
@@ -81,21 +79,6 @@ Set `RISCV_TC=/path/to/toolchain/bin` to point at a non-`PATH` toolchain.
 
 ## Build & Test
 
-### Makefile targets
-
-```bash
-make sim          # compile RTL + run self-checking smoke test
-make test         # full regression suite (run_tests.sh)
-make debug        # RISC-V Debug Module verification
-make rob          # ROB commit order and trap flush verification
-make perf         # scoreboard performance verification
-make rvfi         # RISC-V Formal Interface trace verification
-make clean        # remove simulation and build artifacts
-make help         # list all targets
-```
-
-### Scripts
-
 ```bash
 ./build.sh            # RV32IM SoC smoke test
 ./build64.sh          # RV64IM experimental core smoke test
@@ -106,7 +89,7 @@ make help         # list all targets
 ./run_tests.sh        # full regression checked against tests/expected.txt
 ```
 
-For in depth results and per-test details: **[tests.md](tests.md)**.
+`make` runs the smoke test; `make help` lists the shortcuts for the other scripts.
 
 ---
 
@@ -114,15 +97,10 @@ For in depth results and per-test details: **[tests.md](tests.md)**.
 
 ```
 ROBX/
-├── Makefile                    top-level build & test entry point
-├── build*.sh, run_debug.sh     simulation & test drivers
-├── run_tests.sh                regression runner (checks tests/expected.txt)
-├── tests.md                    verification & test report
 ├── rtl/                        robx_core / robx64_core and SoC wrappers
 ├── tb/                         testbenches
 ├── tests/                      regression baseline and helpers
 ├── programs/                   assembly test programs
-├── formal/                     riscv-formal wrapper and configuration
 ├── shared/                     vendored leaf cells and software utilities
 └── docs/                       design notes
 ```
