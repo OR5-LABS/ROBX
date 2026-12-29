@@ -4,8 +4,10 @@
 // reorder buffer; the reference of the custom instructions is computed from them.
 // STALL=1: instruction fetch waits at random, data reads are answered after a random time (up to
 // eight on the way), writes are accepted at random. STALL=2: data reads always take LAT cycles.
+// IO: device regions. A device read must come once, for the oldest instruction, after all older stores:
+// the ports p_dev* let cosim.cpp check that.
 // BTB_BITS and BTB_TAG: a small target buffer makes entries of different instructions collide.
-module dut #(parameter int STALL = 0, LAT = 1, parameter bit IRQ_EN = 1, parameter int unsigned BTB_BITS = 9, BTB_TAG = 6) (
+module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h0002, parameter bit IRQ_EN = 1, parameter int unsigned BTB_BITS = 9, BTB_TAG = 6) (
   input wire clk, rst, input wire [2:0] irq,      // external, software, timer
   output wire        av, bv, atrap, aintr, awe, bwe,
   output wire [31:0] apc, ain, aval, bpc, bin, bval, apcw, bpcw, ars1v, ars2v, brs1v, brs2v,
@@ -46,6 +48,19 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit IRQ_EN = 1, paramet
     ho_r <= !rst && dre && !drrdy; ho_ra <= ra; ho_w <= !rst && dwe && !dwrdy; ho_wa <= {da, dw, dbe};
     if (ho_w && (!dwe || ho_wa != {da, dw, dbe})) perr <= 1'b1;
   end
+  // a read of a device region: nothing older may be under way, and it must not be thrown away
+  logic dev_v; logic [3:0] dev_t;
+  always_ff @(posedge clk) begin
+    if (rst) dev_v <= 1'b0;
+    else begin
+      if (acc && IO[ra[31:28]]) begin
+        dev_v <= !c.s_busy; dev_t <= c.m_tag;
+        if (c.sq_cnt != 0 || !(c.s_busy || (c.cnt != 0 && c.m_tag == c.head))) perr <= 1'b1;
+      end
+      if (dev_v && c.flush_q && c.vld[dev_t]) perr <= 1'b1;
+      if (c.cmA && c.head == dev_t) dev_v <= 1'b0;
+    end
+  end
   logic ho_r, ho_w; logic [31:0] ho_ra; logic [67:0] ho_wa;
   // ---- data reads: accepted in order, answered in order
   logic [31:0] q [0:15]; logic [7:0] qt [0:15]; logic [3:0] qw, qr; logic [4:0] qn; logic [31:0] rd_q;
@@ -74,7 +89,7 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit IRQ_EN = 1, paramet
   wire        fv[0:1], ftr[0:1], fit[0:1]; wire [31:0] fpcw[0:1], fr1[0:1], fr2[0:1]; wire [4:0] fa1[0:1], fa2[0:1]; wire [3:0] fwm[0:1];
   assign atrap = ftr[0], aintr = fit[0], apcw = fpcw[0], bpcw = fpcw[1], ars1 = fa1[0], ars2 = fa2[0], brs1 = fa1[1], brs2 = fa2[1];
   assign ars1v = fr1[0], ars2v = fr2[0], brs1v = fr1[1], brs2v = fr2[1], awmask = fwm[0], bwmask = fwm[1];
-  robx_core #(.RESET_PC(32'd0), .IRQ_EN(IRQ_EN), .IMEM_WAIT(STALL == 1), .BTB_BITS(BTB_BITS), .BTB_TAG(BTB_TAG)) c (.clk, .rst, .imem_stall(busy), .imem_en(ien),
+  robx_core #(.RESET_PC(32'd0), .IRQ_EN(IRQ_EN), .IMEM_WAIT(STALL == 1), .IO_REGION(IO), .BTB_BITS(BTB_BITS), .BTB_TAG(BTB_TAG)) c (.clk, .rst, .imem_stall(busy), .imem_en(ien),
     .imem_addr_e(ia_e), .imem_addr_o(ia_o), .imem_rdata_e(ire), .imem_rdata_o(iro),
     .dmem_raddr(ra), .dmem_re(dre), .dmem_rready(drrdy), .dmem_rsoon(soon), .dmem_rdata(dr),
     .dmem_waddr(da), .dmem_we(dwe), .dmem_be(dbe), .dmem_wdata(dw), .dmem_wready(dwrdy),

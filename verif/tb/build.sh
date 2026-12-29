@@ -3,5 +3,5 @@
 set -euo pipefail
 R=$(realpath "$1"); O=$2; shift 2; H=$(cd "$(dirname "$0")" && pwd); G=$R/shared/three_sipp_esr/rtl; mkdir -p "$O"
 verilator --cc --exe --build -j "${J:-1}" -O3 --assert -DRISCV_FORMAL -CFLAGS -O2 --top vtop -Wno-fatal -Wno-lint "$@" \
-  -I$G -I$R/rtl --Mdir "$O/obj" -o vtop $G/three_sipp_esr_{pkg,csr,rvc}.sv \
-  $R/rtl/robx_{pkg,alu,div,regfile,fetch,core}.sv $H/vtop.sv $H/vtop.cpp > "$O/build.log" 2>&1 || { grep -m12 rror "$O/build.log"; exit 1; }
+  -I$G -I$R/rtl --Mdir "$O/obj" -o vtop $G/three_sipp_esr_{pkg,rvc}.sv \
+  $R/rtl/robx_{pkg,csr,alu,div,regfile,rs,fetch,core}.sv $H/vtop.sv $H/vtop.cpp > "$O/build.log" 2>&1 || { grep -m12 rror "$O/build.log"; exit 1; }

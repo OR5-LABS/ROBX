@@ -24,8 +24,9 @@
 //
 // Stores wait in a queue and write memory after they have left the reorder buffer. A load
 // compares its address with all stores in the queue and takes each byte from the youngest
-// store that has it, otherwise from memory. Loads are executed speculatively: a device
-// register whose reading has a side effect must be read with LR.W or an AMO.
+// store that has it, otherwise from memory. Loads from memory are executed speculatively.
+// Loads from a device region (IO_REGION) are not: they wait until they are the oldest
+// instruction and the store queue is empty, so devices see accesses once and in program order.
 //
 // CSR and system instructions, FENCE, FENCE.I, atomics, illegal instructions and interrupts
 // go alone: they wait until the reorder buffer and the store queue are empty. Nothing else can
@@ -42,6 +43,8 @@ module robx_core
   parameter bit          RVC_PAIR  = 1'b1,   // 16-bit instructions can be paired
   parameter bit          IRQ_EN    = 1'b1,   // timer, software and external interrupt
   parameter bit          IMEM_WAIT = 1'b0,   // the input imem_stall is used
+  // device regions: bit n stands for the addresses n000_0000 to nFFF_FFFF
+  parameter logic [15:0] IO_REGION = 16'hFEFE,
   parameter int unsigned SQ_N      = 4,      // store queue
   parameter int unsigned LQW       = 3,      // log2 of the loads that can wait for memory
   parameter int unsigned BTB_BITS  = 9,
@@ -649,11 +652,18 @@ module robx_core
   wire         lq_full = lq_cnt[LQW], sq_full = (sq_cnt == 3'(SQ_N));
   // an access that crosses a word boundary takes a second cycle here
   wire         xing  = !m_beat2 && ((m_mw == 2'd2 && off != 2'b00) || (m_mw == 2'd1 && off == 2'b11));
-  wire         m_acc = m_v && (m_ld ? (dmem_rready && !lq_full) : !sq_full);
+  // Can this be a device? Decided from the base register alone, in time for the wake-up of the
+  // readers. Within 4 KB of the border of a device region the answer is yes as well.
+  wire [3:0]   rgn   = base[31:28];
+  wire         m_dev = IO_REGION[rgn] || (IO_REGION[rgn + 4'd1] && (&base[27:12])) || (IO_REGION[rgn - 4'd1] && !(|base[27:12]));
+  logic        dev_ok;                       // the load in X is the oldest instruction, no store waits
+  wire         ld_ok = !lq_full && (!m_dev || dev_ok);
+  wire         m_acc = m_v && (m_ld ? (dmem_rready && ld_ok) : !sq_full);
   assign       m_hold = m_v && (!m_acc || xing);
-  assign       dmem_re    = m_v && m_ld && !lq_full;
+  assign       dmem_re    = m_v && m_ld && ld_ok;
   assign       dmem_raddr = {agu[31:2], 2'b00};
   always_ff @(posedge clk) begin
+    dev_ok <= m_v && m_hold && !clr && (s_busy || (vld[m_tag] && m_tag == head)) && (sq_cnt == 3'd0);
     if (clr) m_v <= 1'b0;
     else if (!m_hold) m_v <= sel_v[2];
     if (m_hold) begin                        // stays: keep the operands

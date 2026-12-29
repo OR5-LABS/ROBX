@@ -15,7 +15,7 @@ os.makedirs(out, exist_ok=True)
 # ---- UDB description ---------------------------------------------------------------
 d = yaml.safe_load(open(f"{src}/hazard3-rv32imacb-u-pmp.yaml"))
 d["name"] = name
-d["description"] = "ROBX: dual-issue RV32IMAC, machine mode only, " + ("timer, software and external interrupt" if irq else "no interrupt inputs (IRQ_EN=0)")
+d["description"] = "ROBX: out-of-order RV32IMAC, machine mode only, " + ("timer, software and external interrupt" if irq else "no interrupt inputs (IRQ_EN=0)")
 # RV32IMAC_Zicsr_Zifencei_Zicntr
 keep = {"I", "M", "Zmmul", "A", "Zaamo", "Zalrsc", "C", "Zca", "Zicsr", "Zifencei", "Zicntr", "Sm"}
 ext = [e for e in d["implemented_extensions"] if e["name"] in keep]

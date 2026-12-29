@@ -204,7 +204,7 @@ struct Gen {
       w(Cs(0x341, 2, 0, 31)); w(I(4, 31, 0, 31, 0x13)); w(Cs(0x341, 1, 31, 0)); u32 out = pc; w(0x30200073); u32 rm = pc; w(Cs(0x340, 2, 0, 31)); w(Cs(0x341, 1, 31, 0)); li(30, 0x1800); w(Cs(0x300, 2, 30, 0)); w(0x30200073);
       pc = j0; w(Bt(out - j0, 31, 0, 4)); pc = j1; w(Bt(rm - j1, 31, 30, 0)); pc = j2; w(Bt(rm - j2, 31, 30, 0)); }
     for (u32 a = 0x30000; a < 0x30200; a++) m[a] = g();
-    pc = 0; for (int r = 1; r < 32; r++) li(r, r == 2 ? 0x3F000 : r == 8 ? 0x30000 + 4 * R(64) : r == 9 ? 0x30000 + R(200) : R(3) ? g() : R(8) - 4);
+    pc = 0; for (int r = 1; r < 32; r++) li(r, r == 2 ? 0x3F000 : r == 8 ? 0x30000 + 4 * R(64) : r == 9 ? (F.rob && R(2) ? 0x10000000u : 0) + (F.rob && R(8) == 0 ? 0x0FFFF000u + R(200) : 0x30000 + R(200)) : R(3) ? g() : R(8) - 4);
     if (F.csr) { li(5, 0x1C000 + (s & 1)); w(Cs(0x305, 1, 5, 0)); if (s & 1) { u32 z = pc; /* vectored mode, if the core has it: entries 3, 7, 11 are inside the handler */ li(5, 0x1C000); w(Cs(0x305, 1, 5, 0)); (void)z; }
       if (F.vec) { u32 z = pc; pc = 0x1D000; for (int i = 0; i < 12; i++) w(Jt(-0x1000 - 4 * i, 0)); pc = z; }
       if (F.vec && (s & 1)) { li(5, 0x1D001); w(Cs(0x305, 1, 5, 0)); }   // vectored: a table of jumps to the handler
