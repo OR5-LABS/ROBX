@@ -242,7 +242,7 @@ module robx_core
   // F
   // ==========================================================================
   logic        rdr_q;
-  logic [31:1] rdr_tgt_q;
+  wire  [31:1] rdr_tgt_q;
   logic        q0v, q1v;
   qent_t       q0, q1;
   logic [1:0]  pop;
@@ -987,21 +987,27 @@ module robx_core
   // ==========================================================================
   // Correction and training of the fetch, from registers
   // ==========================================================================
+  // The address of a branch is loaded whether it was predicted rightly or not: rdr_q decides later.
+  // The other corrections have a register of their own.
+  logic        rdr_x;                        // the correction comes from a branch
+  logic [31:1] tgt_x, tgt_o;
+  assign rdr_tgt_q = rdr_x ? tgt_x : tgt_o;
   wire ph_go = dspA && phA;                  // D: no control transfer, but predicted as one
   always_ff @(posedge clk) begin
     if (rst) begin
-      rdr_q <= 1'b1; rdr_tgt_q <= RESET_PC[31:1]; t_en <= 1'b0; x_push <= 1'b0; x_pop <= 1'b0;
+      rdr_q <= 1'b1; rdr_x <= 1'b0; tgt_o <= RESET_PC[31:1]; t_en <= 1'b0; x_push <= 1'b0; x_pop <= 1'b0;
     end else begin
       if (x0_mis || s_rdr || ph_go || dbg_resume_now) begin
-        rdr_q     <= 1'b1;
-        rdr_tgt_q <= x0_mis ? cf_next : dbg_resume_now ? dpc : ph_go ? seqA[31:1] :
-                     s_trap ? mtvec_w[31:1] : s_d.mret ? mepc_w[31:1] : s_seq;
+        rdr_q <= 1'b1; rdr_x <= x0_mis;
       end else if (fce) rdr_q <= 1'b0;
+      if (dbg_resume_now || ph_go || s_rdr)
+        tgt_o <= dbg_resume_now ? dpc : ph_go ? seqA[31:1] : s_trap ? mtvec_w[31:1] : s_d.mret ? mepc_w[31:1] : s_seq;
       // one cycle after a branch or jump has executed
       if (x0_cf || ph_go || (s_rdr && s_ptk)) t_en <= 1'b1; else if (fce) t_en <= 1'b0;
       if (x0_cf) begin x_push <= x0_p.call; x_pop <= x0_p.ret; end else if (fce) begin x_push <= 1'b0; x_pop <= 1'b0; end
     end
     if (x0_cf) begin
+      tgt_x <= cf_next;
       t_pc <= x0_p.pc; t_comp <= x0_p.comp; t_type <= x0_p.br ? BT_BRANCH : x0_p.ret ? BT_RET : BT_JUMP;
       t_call <= x0_p.call; t_cond <= x0_p.br; t_taken <= cf_taken; t_tgt <= cf_next; t_bidx <= x0_p.bidx; t_ctr <= x0_p.ctr;
       x_link <= x0_p.seq;

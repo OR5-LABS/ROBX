@@ -109,7 +109,7 @@ struct Gen {
     } }
   // stores that still wait in the store queue, then loads through x9, which can point into a device region
   void device() { static const u32 f3s[] = {0, 1, 2, 2, 4, 5}; u32 n = 1 + R(4), o = R(64); for (u32 i = 0; i < n; i++) w(Sw(R(3) ? o : R(64), rs(), R(3) ? 9 : 8, R(3)));
-    if (R(3) == 0) divide(); n = 1 + R(2); for (u32 i = 0; i < n; i++) w(I(R(3) ? o : R(64), R(4) ? 9 : 8, f3s[R(6)], rd(), 3)); }
+    if (R(3) == 0) divide(); n = 1 + R(2); for (u32 i = 0; i < n; i++) w(I(R(3) ? o : R(3) ? R(64) : -(s32)R(48), R(4) ? 9 : 8, f3s[R(6)], rd(), 3)); }
   void simple() {
     if (F.rob && R(24) == 0) { device(); return; }
     if (R(20) == 0) { illegal(); return; }
@@ -207,10 +207,11 @@ struct Gen {
   void block() { if (F.rob && F.robn < 14 && R(F.robn) == 0) { robseq(); return; } u32 k = R(40);
     if (k < 16) simple(); else if (k == 16) morph(); else if (k < 21) branch(); else if (k < 23) loop(); else if (k < 25) { if (R(2)) call(); else call2(); } else if (k == 25) indirect(); else if (k == 26) selfmod(); else if (k < 29) divmix(); else if (k == 29) lrsc();
     else if (!F.csr) simple(); else if (k < 33) csr_any(); else if (k == 33) window(); else if (k == 34) w(0x30046073); else if (k == 35) w(0x10500073); else if (k < 38) xret(); else simple(); }
-  // x9: with F.rob half of the programs point it into the region 1000_0000, or just in front of it. The
+  // x9: with F.rob half of the programs point it into the region 1000_0000, or in front of or behind its border
+  // (then it also reaches the first words of the program, which run only once). The
   // memory repeats every 256 KB; these addresses must not reach the words of x8 or x2 by another
   // address, because a store queue compares addresses, not places in memory.
-  u32 x9() { if (!F.rob || R(2)) return 0x30000 + R(200); return R(4) ? 0x10034000 + R(200) : 0x0FFFF800 + R(200); }
+  u32 x9() { if (!F.rob || R(2)) return 0x30000 + R(200); u32 k = R(6); return k < 3 ? 0x10034000 + R(200) : k == 3 ? 0x0FFFF800 + R(200) : k == 4 ? 0x0FFFFFC0 + R(64) : 0x20000000 + R(40); }
   // whole program: handler at 0x1C000, code from 0, data at 0x30000
   void program(u32 s) {
     if (F.csr) { pc = 0x1C000; w(Cs(0x342, 2, 0, 31)); u32 j0 = pc; w(0); w(I(8, 0, 0, 30, 0x13)); u32 j1 = pc; w(0); w(I(1, 0, 0, 30, 0x13)); u32 j2 = pc; w(0);
