@@ -21,6 +21,7 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
   output wire [31:0] c_mstatus, c_mie, c_mtvec, c_mscratch, c_mepc, c_mcause, c_mtval, output wire [63:0] c_minstret,
   output logic       perr,                        // the core broke the memory protocol
   output wire        irdr,                        // fetch starts an instruction again
+  output wire [2:0]  p_one, p_two,                // queue k has one free place; both instructions want it
   output wire        p_dev, p_devsq,              // a device region is read; the read had to wait
   output wire        p_da, p_db, p_wea, p_web, p_cus, p_ca, p_cb, p_fl, p_ser,
   output wire [2:0]  p_f3, output wire [4:0] p_rda, p_rdb, output wire [3:0] p_tail, p_fin, output wire [15:0] p_ftag);
@@ -110,6 +111,9 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
     if (c.st == 3'd1) rmip <= irq;
     if (c.take_irq) pmip <= irq;
   end
+  generate for (genvar k = 0; k < 3; k++) begin : g_p
+    assign p_one[k] = c.dspA && c.rs_cnt[k] == 3'd3, p_two[k] = p_one[k] && c.qA == 2'(k) && c.q1v && c.qB == 2'(k);
+  end endgenerate
   assign p_da = c.dspA, p_db = c.dspB, p_wea = c.dA.wr, p_web = c.dB.wr, p_cus = c.dA.cus, p_ca = c.cmA, p_cb = c.cmB, p_fl = c.flush_d, p_ser = c.s_ok;
   assign p_f3 = c.q0.instr[14:12], p_rda = c.rdA, p_rdb = c.rdB, p_tail = c.tail, p_fin = {c.st_fin, c.w_done}, p_ftag = {c.st_fin_tag, c.w_tag};
   assign c_mstatus = {c.u_csr.mstatus[31:13], 2'b11, c.u_csr.mstatus[10:0]};   // as software reads it

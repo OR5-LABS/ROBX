@@ -204,7 +204,18 @@ struct Gen {
   void robseq() { u32 k = R(4); if (k == 0) divide(); else if (k == 1) w(1u << 25 | rs() << 20 | rs() << 15 | R(4) << 12 | rd() << 7 | 0x33); else if (k == 2) w(I(R(64), R(2) ? 8 : 9, 2, rd(), 3));
     u32 n = 2 + R(12); for (u32 i = 0; i < n; i++) { u32 f3 = R(6), t = R(8); if (t < 5) w((f3 == 2 ? rs() : 0) << 15 | f3 << 12 | rd() << 7 | 0x0b); else if (t < 7) w(I(R(4096), rs(), 0, rd(), 0x13)); else simple(); }
     if (R(4) == 0) branch(); }
-  void block() { if (F.rob && F.robn < 14 && R(F.robn) == 0) { robseq(); return; } u32 k = R(40);
+  // One of the instruction queues fills up and stays full or one short: a slow producer (a chain of
+  // divides, or a load, which can be a device or a slow memory), then a run of instructions for the
+  // same queue that wait for it, two of them side by side again and again, then independent ones.
+  void full() { u32 t = 10 + R(6), q = R(3), n = 3 + R(9); if (R(2)) h(1);
+    if (R(3)) { w(I(1 + R(7), 0, 0, 5, 0x13)); w(1u << 25 | 5 << 20 | rs() << 15 | 5 << 12 | t << 7 | 0x33); if (R(2)) w(1u << 25 | 5 << 20 | t << 15 | 5 << 12 | t << 7 | 0x33); } else w(I(R(64), R(2) ? 8 : 9, 2, t, 3));
+    for (u32 i = 0; i < n; i++) { u32 k = R(8), o = R(16) * 4 + (R(4) == 0 ? R(4) : 0);
+      if (k == 0) { simple(); continue; }                                  // now and then something else between them
+      if (q == 0) { static const u32 f[] = {1, 4, 6}; w(Bt(R(2) ? 4 : 8, t, t, f[R(3)])); }                    // never taken
+      else if (q == 1) w(1u << 25 | (R(2) ? t : rs()) << 20 | t << 15 | (R(6) ? R(4) : 4 + R(4)) << 12 | rd() << 7 | 0x33);
+      else if (k < 5) w(Sw(o, t, R(4) ? 8 : 9, R(3))); else { static const u32 f3s[] = {0, 1, 2, 2, 4, 5}; w(I(o, R(4) ? 8 : 9, f3s[R(6)], rd(), 3)); } }
+    n = R(5); for (u32 i = 0; i < n; i++) simple(); }
+  void block() { if (F.rob && R(12) == 0) { full(); return; } if (F.rob && F.robn < 14 && R(F.robn) == 0) { robseq(); return; } u32 k = R(40);
     if (k < 16) simple(); else if (k == 16) morph(); else if (k < 21) branch(); else if (k < 23) loop(); else if (k < 25) { if (R(2)) call(); else call2(); } else if (k == 25) indirect(); else if (k == 26) selfmod(); else if (k < 29) divmix(); else if (k == 29) lrsc();
     else if (!F.csr) simple(); else if (k < 33) csr_any(); else if (k == 33) window(); else if (k == 34) w(0x30046073); else if (k == 35) w(0x10500073); else if (k < 38) xret(); else simple(); }
   // x9: with F.rob half of the programs point it into the region 1000_0000, or in front of or behind its border
