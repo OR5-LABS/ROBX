@@ -7,7 +7,7 @@
 #include <random>
 #include <vector>
 typedef uint32_t u32; typedef int32_t s32;
-struct Feat { bool rob = 0, a = 1, zb = 1, zicond = 1, zcb = 1, csr = 1, u = 0, pmp = 0, vec = 0, simt = 0; unsigned skip = 0; /* bit n: illegal() does not use its case n */ std::vector<u32> rcsr, wcsr; };
+struct Feat { unsigned robn = 14; /* one of robn simple instructions shows the reorder buffer */ bool rob = 0, a = 1, zb = 1, zicond = 1, zcb = 1, csr = 1, u = 0, pmp = 0, vec = 0, simt = 0; unsigned skip = 0; /* bit n: illegal() does not use its case n */ std::vector<u32> rcsr, wcsr; };
 struct Gen {
   std::mt19937 g; uint8_t *m; u32 pc = 0; const Feat &F; bool um = false; int npmp = 8;
   Gen(u32 s, uint8_t *mm, const Feat &f) : g(s), m(mm), F(f) {}
@@ -115,7 +115,7 @@ struct Gen {
     if (R(20) == 0) { illegal(); return; }
     if (R(10) == 0) { chain(); return; }
     if (R(16) == 0) { ptr(); return; }
-    if (F.rob && R(14) == 0) { u32 f3 = R(6); w((f3 == 2 ? rs() : 0) << 15 | f3 << 12 | rd() << 7 | 0x0b); return; }
+    if (F.rob && R(F.robn) == 0) { u32 f3 = R(6); w((f3 == 2 ? rs() : 0) << 15 | f3 << 12 | rd() << 7 | 0x0b); return; }
     switch (R(22)) {
     case 0: case 1: case 2: { static const u32 f7s[] = {0, 0x20, 1, 1, 1}; u32 f7 = f7s[R(5)], f3 = f7 == 0x20 ? (R(2) ? 0 : 5) : R(8); w(f7 << 25 | rs() << 20 | rs() << 15 | f3 << 12 | rd() << 7 | 0x33); break; }
     case 3: { static const u32 f7s[] = {5, 5, 0x10, 0x30, 0x14, 0x24, 0x34, 7, 4, 0x20, 0x20, 0x20}; w(f7s[R(12)] << 25 | rs() << 20 | rs() << 15 | R(8) << 12 | rd() << 7 | 0x33); break; }   // Zb*, Zicond and undefined ones
@@ -199,7 +199,12 @@ struct Gen {
     u32 k = R(6); s32 o = (s32)f - (s32)pc;
     if (k < 2) w(Jt(o, 1)); else if (k < 4 && o > -2000) h((cj(o) & ~(7u << 13)) | 1 << 13);
     else { u32 a = pc; w(0x17 | 7 << 7); w(I((s32)f - (s32)a, 7, 0, 7, 0x13)); if (k & 1) h(0x9002 | 7 << 7); else w(I(0, 7, 0, 1, 0x67)); } }
-  void block() { u32 k = R(40);
+  // the reorder buffer shown while something slow is on the way: a divide, multiply or load, then
+  // independent instructions and reorder buffer instructions, now and then a branch
+  void robseq() { u32 k = R(4); if (k == 0) divide(); else if (k == 1) w(1u << 25 | rs() << 20 | rs() << 15 | R(4) << 12 | rd() << 7 | 0x33); else if (k == 2) w(I(R(64), R(2) ? 8 : 9, 2, rd(), 3));
+    u32 n = 2 + R(12); for (u32 i = 0; i < n; i++) { u32 f3 = R(6), t = R(8); if (t < 5) w((f3 == 2 ? rs() : 0) << 15 | f3 << 12 | rd() << 7 | 0x0b); else if (t < 7) w(I(R(4096), rs(), 0, rd(), 0x13)); else simple(); }
+    if (R(4) == 0) branch(); }
+  void block() { if (F.rob && F.robn < 14 && R(F.robn) == 0) { robseq(); return; } u32 k = R(40);
     if (k < 16) simple(); else if (k == 16) morph(); else if (k < 21) branch(); else if (k < 23) loop(); else if (k < 25) { if (R(2)) call(); else call2(); } else if (k == 25) indirect(); else if (k == 26) selfmod(); else if (k < 29) divmix(); else if (k == 29) lrsc();
     else if (!F.csr) simple(); else if (k < 33) csr_any(); else if (k == 33) window(); else if (k == 34) w(0x30046073); else if (k == 35) w(0x10500073); else if (k < 38) xret(); else simple(); }
   // x9: with F.rob half of the programs point it into the region 1000_0000, or just in front of it. The
