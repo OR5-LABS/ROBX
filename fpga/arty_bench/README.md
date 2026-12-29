@@ -1,4 +1,4 @@
-# SS2W benchmarks on the Digilent Arty A7-100T
+# ROBX benchmarks on the Digilent Arty A7-100T
 
 A minimal SoC around the core in this repository: 64 KB program and 32 KB data memory in block RAM,
 a cycle counter and a UART.

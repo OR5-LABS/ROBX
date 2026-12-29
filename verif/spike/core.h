@@ -1,4 +1,4 @@
-// SS2W: what the core has and which differences the specification allows.
+// ROBX: what the core has and which differences the specification allows.
 #define CORE_PRIV "m"
 #define CORE_PMP 0
 #ifndef CORE_IRQ

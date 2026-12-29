@@ -1,4 +1,4 @@
-// SS2W against Spike, instruction by instruction. cosim <first seed> <seeds> <instructions per seed> [verbose]
+// ROBX against Spike, instruction by instruction. cosim <first seed> <seeds> <instructions per seed> [verbose]
 // The core retires up to two instructions per cycle; they are compared one after the other in program
 // order (A, then B). Every instruction: PC, encoding (32-bit ones), trap or not, destination register and
 // value, the words it stored, and the RVFI report of its source registers and next PC. After the

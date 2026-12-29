@@ -1,4 +1,4 @@
-# Reserved encodings are illegal instructions, whichever of the two lanes they would go to:
+# Reserved encodings are illegal instructions, first or second of two that are decoded together:
 # each one is run alone (after a taken jump) and as the second instruction of a pair.
     .include "common.inc"
     .option norvc

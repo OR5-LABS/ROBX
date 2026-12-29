@@ -9,6 +9,7 @@ module arty_soc #(
   parameter int    BAUD       = 115_200,
   parameter int    IMEM_WORDS = 16384,
   parameter int    DRAM_WORDS = 8192,
+  parameter int    DLAT       = 1,       // cycles until a data read is answered (more than 1: simulation of a slow memory)
   parameter        MEMFILE    = "firmware.mem",
   parameter        MEMFILE_EVEN = "firmware.mem.even",
   parameter        MEMFILE_ODD  = "firmware.mem.odd"
@@ -28,7 +29,7 @@ module arty_soc #(
 
   robx_core u_core (
     .clk, .rst, .imem_addr_e, .imem_addr_o, .imem_rdata_e(ie), .imem_rdata_o(io),
-    .dmem_raddr, .dmem_re, .dmem_rready(1'b1), .dmem_rsoon(dmem_re), .dmem_rdata,
+    .dmem_raddr, .dmem_re, .dmem_rready(1'b1), .dmem_rsoon(rsoon), .dmem_rdata(rdata_c),
     .dmem_waddr, .dmem_we, .dmem_be, .dmem_wdata, .dmem_wready(1'b1),
     .imem_stall(1'b0), .imem_en(), .irq_timer(1'b0), .irq_soft(1'b0), .irq_ext(1'b0),
     .retA_valid(), .retA_pc(), .retA_instr(), .retA_rd_we(), .retA_rd(), .retA_val(),
@@ -95,6 +96,18 @@ module arty_soc #(
     sel_q <= dmem_raddr[31] ? 3'd2 : (dmem_raddr[28] || dmem_raddr[29]) ? 3'd3 : {2'b00, dmem_raddr[2]};
     per_q <= dmem_raddr[28] ? {31'd0, tx_status} : cycles;
   end
+  wire        rsoon;
+  wire [31:0] rdata_c;
+  generate if (DLAT == 1) begin : g_fast
+    assign rsoon = dmem_re, rdata_c = dmem_rdata;
+  end else begin : g_slow
+    logic [31:0] d [0:DLAT-2]; logic [DLAT-2:0] v;
+    always_ff @(posedge clk) begin
+      v <= rst ? '0 : (DLAT-1)'({v, dmem_re});
+      d[0] <= dmem_rdata; for (int i = 1; i < DLAT - 1; i++) d[i] <= d[i-1];
+    end
+    assign rsoon = v[DLAT-2], rdata_c = d[DLAT-2];
+  end endgenerate
   assign dmem_rdata = (sel_q == 3'd2) ? dram_q : (sel_q == 3'd3) ? per_q : (sel_q == 3'd1) ? dodd : de;
 
 `ifdef VERILATOR
