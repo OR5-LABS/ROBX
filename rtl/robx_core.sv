@@ -478,7 +478,7 @@ module robx_core
   logic  ordm   [0:1];
   logic [1:0] kind0 [0:1];
   logic [1:0] kind1 [0:1];
-  logic [2:0][1:0] in_v;
+  logic [2:0][1:0] in_v, in_q;
   // the read of an atomic goes through the load queue like a load, without a destination
   wire amo_ld = serA && dA.amo && (q0.instr[31:27] != 5'b00011);
   always_comb begin
@@ -494,6 +494,8 @@ module robx_core
     kind1[0] = {dA.div, dA.mul}; kind1[1] = {dB.div, dB.mul};      // 0 ALU, 1 multiply, 2 divide
     for (int k = 0; k < 3; k++) in_v[k] = {dspB && qB == 2'(k), dspA && qA == 2'(k)};
     in_v[2][0] = (dspA && qA == 2'd2) || amo_ld;
+    for (int k = 0; k < 3; k++) in_q[k] = {qB == 2'(k), qA == 2'(k)};
+    if (dA.amo) for (int k = 0; k < 3; k++) in_q[k][0] = (k == 2);
   end
 
   // ==========================================================================
@@ -507,16 +509,16 @@ module robx_core
   pay0_t      sel_p0; pay1_t sel_p1; pay2_t sel_p2;
   logic [1:0] sel_k1;
   logic       m_hold, div_act, div_inj, x1_mul;
-  robx_rs #(.PW($bits(pay0_t))) u_q0 (.clk, .clr, .bus, .in_v(in_v[0]), .in_tag, .in_we, .in_ord(ord0), .in_kind(kind0), .in_a, .in_b, .in_pay(in_p0),
+  robx_rs #(.PW($bits(pay0_t))) u_q0 (.clk, .clr, .bus, .in_v(in_v[0]), .in_q(in_q[0]), .in_tag, .in_we, .in_ord(ord0), .in_kind(kind0), .in_a, .in_b, .in_pay(in_p0),
     .room1(rs_room1[0]), .room2(rs_room2[0]), .cnt(rs_cnt[0]), .kind_ok(4'b1111), .an_v(an_v[3:0]), .an_tag(an_tag[3:0]), .sel_v(sel_v[0]), .sel_tag(sel_tag[0]), .sel_we(sel_we[0]),
     .sel_kind(), .sel_a(sel_a[0]), .sel_b(sel_b[0]), .sel_pay(sel_p0));
   // The result register of queue 1 takes an ALU result, a product or a quotient. A product comes
   // one cycle later than an ALU result: behind a multiply no ALU instruction starts.
-  robx_rs #(.PW($bits(pay1_t))) u_q1 (.clk, .clr, .bus, .in_v(in_v[1]), .in_tag, .in_we, .in_ord(ord1), .in_kind(kind1), .in_a, .in_b, .in_pay(in_p1),
+  robx_rs #(.PW($bits(pay1_t))) u_q1 (.clk, .clr, .bus, .in_v(in_v[1]), .in_q(in_q[1]), .in_tag, .in_we, .in_ord(ord1), .in_kind(kind1), .in_a, .in_b, .in_pay(in_p1),
     .room1(rs_room1[1]), .room2(rs_room2[1]), .cnt(rs_cnt[1]), .kind_ok({1'b0, !div_act, 1'b1, !x1_mul && !div_inj}), .an_v(an_v[7:4]), .an_tag(an_tag[7:4]),
     .sel_v(sel_v[1]), .sel_tag(sel_tag[1]), .sel_we(sel_we[1]),
     .sel_kind(sel_k1), .sel_a(sel_a[1]), .sel_b(sel_b[1]), .sel_pay(sel_p1));
-  robx_rs #(.PW($bits(pay2_t))) u_q2 (.clk, .clr, .bus, .in_v(in_v[2]), .in_tag, .in_we, .in_ord(ordm), .in_kind(kind0), .in_a, .in_b(in_m), .in_pay(in_p2),
+  robx_rs #(.PW($bits(pay2_t))) u_q2 (.clk, .clr, .bus, .in_v(in_v[2]), .in_q(in_q[2]), .in_tag, .in_we, .in_ord(ordm), .in_kind(kind0), .in_a, .in_b(in_m), .in_pay(in_p2),
     .room1(rs_room1[2]), .room2(rs_room2[2]), .cnt(rs_cnt[2]), .kind_ok({4{!m_hold}}), .an_v(), .an_tag(), .sel_v(sel_v[2]), .sel_tag(sel_tag[2]), .sel_we(sel_we[2]),
     .sel_kind(), .sel_a(sel_a[2]), .sel_b(sel_b[2]), .sel_pay(sel_p2));
 
@@ -815,7 +817,8 @@ module robx_core
     wire isA = (tail[0] == 1'(p));
     wire [RBW-2:0] wi = isA ? tail[RBW-1:1] : tail1[RBW-1:1];
     wire [RBW-2:0] hi = (head[0] == 1'(p)) ? head[RBW-1:1] : head1[RBW-1:1];
-    always_ff @(posedge clk) if (isA ? dspA : dspB) begin
+    // written whenever the entry is free; it counts only when the instruction is taken
+    always_ff @(posedge clk) if (isA ? rob1 : rob2) begin
       ri[wi] <= isA ? '{we: dA.wr, st: dA.store, ld: dA.load, br: dA.br, q: qA, rd: rdA}
                     : '{we: dB.wr, st: dB.store, ld: dB.load, br: dB.br, q: qB, rd: rdB};
       rp[wi] <= isA ? {q0.pc, q0.instr} : {q1.pc, q1.instr};

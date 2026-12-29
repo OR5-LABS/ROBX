@@ -23,6 +23,7 @@ module robx_rs
   input  bus_t            bus,
   // entering instructions, 0 is older
   input  logic [1:0]      in_v,
+  input  logic [1:0]      in_q,             // known earlier: it would go to this queue
   input  tag_t            in_tag [0:1],
   input  logic            in_we  [0:1],
   input  logic            in_ord [0:1],
@@ -95,28 +96,27 @@ module robx_rs
   assign cnt   = {2'b0, v[0]} + {2'b0, v[1]} + {2'b0, v[2]} + {2'b0, v[3]};
   assign room1 = !(&v);
   assign room2 = (cnt <= 3'd2);
-  // instruction 1 takes the first place if instruction 0 does not come
-  wire [1:0] p1 = in_v[0] ? f1 : f0;
+  // A free place loads what would come into it in any case; only its valid bit waits for the
+  // decision whether the instruction is taken (in_v). Instruction 1 takes the first place if
+  // instruction 0 goes to another queue.
+  wire [1:0] p1 = in_q[0] ? f1 : f0;
 
   always_ff @(posedge clk) begin
     for (int i = 0; i < 4; i++) begin
-      a[i] <= nxt(a[i], bus);
-      b[i] <= nxt(b[i], bus);
-      if (gnt[i]) v[i] <= 1'b0;
-      for (int j = 0; j < 2; j++)
-        if (in_v[j] && ((j == 0) ? f0 : p1) == 2'(i)) begin
-          v[i] <= 1'b1; a[i] <= in_a[j]; b[i] <= in_b[j];
-          tag[i] <= in_tag[j]; we[i] <= in_we[j]; ord[i] <= in_ord[j]; kind[i] <= in_kind[j]; pay[i] <= in_pay[j];
-        end
-      // everything that stays is older than what enters
-      for (int j = 0; j < 4; j++) begin
-        if (gnt[j]) old[i][j] <= 1'b0;
-        if ((in_v[0] && f0 == 2'(i)) || (in_v[1] && p1 == 2'(i)))
-          old[i][j] <= (v[j] && !gnt[j]) || (in_v[0] && in_v[1] && p1 == 2'(i) && f0 == 2'(j));
+      automatic logic b1 = in_q[1] && (p1 == 2'(i)) && !(in_q[0] && f0 == 2'(i));   // with one free place f1 is not free
+      if (v[i]) begin
+        a[i] <= nxt(a[i], bus);
+        b[i] <= nxt(b[i], bus);
+        // a place that is free now is younger when it is filled
+        for (int j = 0; j < 4; j++) if (gnt[j] || !v[j]) old[i][j] <= 1'b0;
+      end else begin
+        a[i] <= in_a[b1]; b[i] <= in_b[b1];
+        tag[i] <= in_tag[b1]; we[i] <= in_we[b1]; ord[i] <= in_ord[b1]; kind[i] <= in_kind[b1]; pay[i] <= in_pay[b1];
+        // everything that stays is older than what enters
+        for (int j = 0; j < 4; j++) old[i][j] <= (v[j] && !gnt[j]) || (b1 && in_q[0] && f0 == 2'(j));
       end
-      // a place that is filled again is younger than all others
-      for (int j = 0; j < 4; j++)
-        if (((in_v[0] && f0 == 2'(j)) || (in_v[1] && p1 == 2'(j))) && v[i]) old[i][j] <= 1'b0;
+      if (gnt[i]) v[i] <= 1'b0;
+      if ((in_v[0] && f0 == 2'(i)) || (in_v[1] && p1 == 2'(i))) v[i] <= 1'b1;
     end
     if (clr) v <= '0;
   end
