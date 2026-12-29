@@ -1,6 +1,6 @@
 // ============================================================================
 // tb_robx_debug.sv — self-checking RISC-V Debug-Module testbench for the
-// ROBX OoO-groundwork core (robx_core, ROB-based, from-scratch RV32IM).
+// out-of-order core robx_core.
 //
 // ROBX exposes a HART-SIDE debug port (haltreq / resumereq / abstract-GPR
 // command) that is only present under -DRISCV_DEBUG, so the compliance / SoC
@@ -38,21 +38,9 @@ module tb_robx_debug;
   localparam logic [31:0] DRAM_BASE = 32'h8000_0000;
 
   // ---- core <-> memory wires ------------------------------------------------
-  logic [31:0] imem_addr, imem_rdata;
-  logic [31:0] dmem_addr, dmem_wdata, dmem_rdata;
-  logic        dmem_re, dmem_we;
-  logic [3:0]  dmem_be;
-
-  // retire trace / observability (unused checks, but must be connected)
-  logic        rv; logic [31:0] rpc, rins, rval; logic rwe; logic [4:0] rrd;
-  logic [31:0] sb_busy, sb_ooo, rob_occ, rob_cid;
-
-  // RVFI (must be connected; unused here)
-  logic        rvfi_valid; logic [63:0] rvfi_order; logic [31:0] rvfi_insn;
-  logic        rvfi_trap, rvfi_halt, rvfi_intr; logic [1:0] rvfi_mode, rvfi_ixl;
-  logic [4:0]  rvfi_rs1a, rvfi_rs2a, rvfi_rda;
-  logic [31:0] rvfi_rs1v, rvfi_rs2v, rvfi_rdw, rvfi_pcr, rvfi_pcw;
-  logic [31:0] rvfi_maddr, rvfi_mrd, rvfi_mwd; logic [3:0] rvfi_mrm, rvfi_mwm;
+  wire  [31:0] iae, iao, ra, da, dw; wire dre, dwe; wire [3:0] dbe;
+  logic [31:0] ire, iro, dr;
+  wire  [31:0] rob_occ;
 
   // ---- DEBUG port -----------------------------------------------------------
   logic        haltreq, resumereq;
@@ -63,55 +51,24 @@ module tb_robx_debug;
   logic [31:0] dpc, dcsr;
 
   // ---- DUT ------------------------------------------------------------------
-  robx_core #(.RESET_PC(32'h0)) dut (
-    .clk(clk), .rst(rst),
-    .imem_addr(imem_addr), .imem_rdata(imem_rdata),
-    .dmem_addr(dmem_addr), .dmem_re(dmem_re), .dmem_we(dmem_we),
-    .dmem_be(dmem_be), .dmem_wdata(dmem_wdata), .dmem_rdata(dmem_rdata),
-    .retire_valid(rv), .retire_pc(rpc), .retire_instr(rins),
-    .retire_rd_we(rwe), .retire_rd(rrd), .retire_rd_val(rval),
-    .sb_busy_mask(sb_busy), .sb_ooo_count(sb_ooo),
-    .rob_occupancy(rob_occ), .rob_commit_id(rob_cid),
-    .rvfi_valid(rvfi_valid), .rvfi_order(rvfi_order), .rvfi_insn(rvfi_insn),
-    .rvfi_trap(rvfi_trap), .rvfi_halt(rvfi_halt), .rvfi_intr(rvfi_intr),
-    .rvfi_mode(rvfi_mode), .rvfi_ixl(rvfi_ixl),
-    .rvfi_rs1_addr(rvfi_rs1a), .rvfi_rs2_addr(rvfi_rs2a),
-    .rvfi_rs1_rdata(rvfi_rs1v), .rvfi_rs2_rdata(rvfi_rs2v),
-    .rvfi_rd_addr(rvfi_rda), .rvfi_rd_wdata(rvfi_rdw),
-    .rvfi_pc_rdata(rvfi_pcr), .rvfi_pc_wdata(rvfi_pcw),
-    .rvfi_mem_addr(rvfi_maddr), .rvfi_mem_rmask(rvfi_mrm),
-    .rvfi_mem_wmask(rvfi_mwm), .rvfi_mem_rdata(rvfi_mrd),
-    .rvfi_mem_wdata(rvfi_mwd),
-    // debug port
-    .haltreq(haltreq), .resumereq(resumereq),
-    .abs_start(abs_start), .abs_write(abs_write), .abs_regno(abs_regno),
-    .abs_wdata(abs_wdata), .abs_rdata(abs_rdata), .abs_done(abs_done),
-    .dbg_halted(dbg_halted), .dpc_o(dpc), .dcsr_o(dcsr)
-  );
+  robx_core #(.RESET_PC(32'h0)) dut (.clk, .rst,
+    .imem_addr_e(iae), .imem_addr_o(iao), .imem_rdata_e(ire), .imem_rdata_o(iro), .imem_stall(1'b0), .imem_en(),
+    .irq_timer(1'b0), .irq_soft(1'b0), .irq_ext(1'b0),
+    .dmem_raddr(ra), .dmem_re(dre), .dmem_rready(1'b1), .dmem_rsoon(dre), .dmem_rdata(dr),
+    .dmem_waddr(da), .dmem_we(dwe), .dmem_be(dbe), .dmem_wdata(dw), .dmem_wready(1'b1),
+    .retA_valid(), .retA_pc(), .retA_instr(), .retA_rd_we(), .retA_rd(), .retA_val(),
+    .retB_valid(), .retB_pc(), .retB_instr(), .retB_rd_we(), .retB_rd(), .retB_val(),
+    .sb_busy_mask(), .sb_ooo_count(), .rob_late(), .rob_occupancy(rob_occ), .rob_commit_id(),
+    .haltreq, .resumereq, .abs_start, .abs_write, .abs_regno, .abs_wdata, .abs_rdata, .abs_done,
+    .dbg_halted, .dpc_o(dpc), .dcsr_o(dcsr));
 
-  // ---- imem: combinational word read (drop addr[1:0]) -----------------------
-  assign imem_rdata = imem[imem_addr[$clog2(IMEM_WORDS)+1:2]];
-
-  // ---- dmem: combinational read, registered byte-write ----------------------
-  wire        in_dram   = (dmem_addr >= DRAM_BASE) &&
-                          (dmem_addr < DRAM_BASE + DRAM_WORDS*4);
-  wire [11:0] dram_idx  = dmem_addr[$clog2(DRAM_WORDS)+1:2]
-                          - DRAM_BASE[$clog2(DRAM_WORDS)+1:2];
-  wire        in_imem   = (dmem_addr < IMEM_WORDS*4);
-  wire [11:0] imem_didx = dmem_addr[$clog2(IMEM_WORDS)+1:2];
-
-  assign dmem_rdata = in_dram ? dram[dram_idx]
-                    : in_imem ? imem[imem_didx] : 32'h0;
-
-  wire [31:0] cur_w = dram[dram_idx];
-  wire [31:0] merged = {
-    dmem_be[3] ? dmem_wdata[31:24] : cur_w[31:24],
-    dmem_be[2] ? dmem_wdata[23:16] : cur_w[23:16],
-    dmem_be[1] ? dmem_wdata[15:8]  : cur_w[15:8],
-    dmem_be[0] ? dmem_wdata[7:0]   : cur_w[7:0]
-  };
-  always_ff @(posedge clk)
-    if (!rst && dmem_we && in_dram) dram[dram_idx] <= merged;
+  // ---- clocked memories: data one cycle after the address --------------------
+  wire [11:0] dram_idx = da[13:2];
+  always_ff @(posedge clk) begin
+    ire <= imem[iae[13:2]]; iro <= imem[iao[13:2]];
+    dr  <= ra[31] ? dram[ra[13:2]] : imem[ra[13:2]];
+    if (!rst && dwe && da[31]) for (int b = 0; b < 4; b++) if (dbe[b]) dram[dram_idx][8*b +: 8] <= dw[8*b +: 8];
+  end
 
   // ==========================================================================
   // Test sequence

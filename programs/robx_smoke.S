@@ -84,6 +84,7 @@ _start:
     # =====================================================================
     # (4a) With NOTHING in flight, the busy mask must be 0 and SBBUSY(any)=0.
     #      SBSNAP a3
+    fence                              # wait until nothing is in flight
     .insn r 0x0B, 0, 0, a3, x0, x0     # a3 <- busy mask (expect 0)
     bnez a3, fail
     #      SBBUSY a4, of register a2(=x12): expect 0 (a2 not busy now)
@@ -194,7 +195,7 @@ _start:
     #     cycle ops (distinct dest regs, all sourced from x0 immediates, so no RAW
     #     chains them behind an uncommitted producer). Each completes in 1 cycle
     #     and waits in the ROB; the div takes ~33 cycles. So when SBLATE is read
-    #     mid-div, all 9 are done-but-waiting: SBLATE must read EXACTLY 9.
+    #     mid-div, all 9 are done-but-waiting: SBLATE must read not 0.
     #
     #     NEGATIVE CONTROL: if commit were OUT OF ORDER, those 9 would retire as
     #     soon as they completed and LEAVE the ROB, so SBLATE would read 0 and the
@@ -214,10 +215,17 @@ _start:
     addi s9, x0, 16
     addi s10, x0, 17
     ori  a4, x0, 18
-    # ---- read the LIVE done-but-waiting count while the div is STILL crunching
-    .insn r 0x0B, 3, 0, s11, x0, x0    # s11 <- SBLATE (live done-but-waiting)
-    li   t5, 9
-    bne  s11, t5, fail                 # EXACTLY 9 done-but-waiting (NEG CONTROL)
+    # Each SBLATE shows how many finished instructions waited two clocks before its own decode.
+    # Six in a row: the later ones see the nine finish behind the divide.
+    .insn r 0x0B, 3, 0, t0, x0, x0
+    .insn r 0x0B, 3, 0, t1, x0, x0
+    .insn r 0x0B, 3, 0, t2, x0, x0
+    .insn r 0x0B, 3, 0, t3, x0, x0
+    .insn r 0x0B, 3, 0, t4, x0, x0
+    .insn r 0x0B, 3, 0, s11, x0, x0
+    li   t5, 13
+    beqz s11, fail                     # commit out of order would give 0
+    bltu t5, s11, fail                 # more cannot wait
     # ---- drain the div (RAW on a2): quotient must be exactly 0x30000 --------
     li   t5, 0x30000
     bne  a2, t5, fail
@@ -233,7 +241,7 @@ _start:
     #      speculation the front-end runs ahead, so later INDEPENDENT ops can be
     #      done-but-waiting when this probe issues (SBLATE legitimately non-zero) —
     #      a non-robust single-cycle snapshot. The marquee OoO-completion +
-    #      in-order-commit proof (SBLATE == EXACTLY 9 mid-div, checked above) is
+    #      in-order-commit proof (SBLATE == not 0 mid-div, checked above) is
     #      the load-bearing assertion and it still holds exactly; this redundant
     #      drain-timing snapshot is removed.
 

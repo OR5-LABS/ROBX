@@ -9,7 +9,6 @@ TC="${RISCV_TC:-$(dirname "$(command -v riscv-none-elf-gcc || command -v riscv64
 GCC="${GCC:-$TC/riscv-none-elf-gcc}"; OBJCOPY="${OBJCOPY:-$TC/riscv-none-elf-objcopy}"
 PYTHON="${PYTHON:-python3}"
 PROG="${1:-robx_bench}"
-DEF="${2:-}"           # pass -DROBX_BPRED_OFF to disable the predictor
 mkdir -p sim programs/build
 
 "$GCC" -march=rv32im_zicsr -mabi=ilp32 -nostdlib -nostartfiles -Wl,--no-relax \
@@ -17,10 +16,9 @@ mkdir -p sim programs/build
 "$OBJCOPY" -O binary -j .text programs/build/$PROG.elf programs/build/$PROG.bin
 "$PYTHON" shared/sw/bin2hex.py programs/build/$PROG.bin programs/build/$PROG.hex >/dev/null
 
-ivl_build sim/tb_robx_perf -g2012 $DEF -I "$G" -I rtl \
-  "$G/three_sipp_esr_pkg.sv" "$G/three_sipp_esr_alu.sv" "$G/three_sipp_esr_regfile.sv" \
-  "$G/three_sipp_esr_muldiv.sv" "$G/three_sipp_esr_immgen.sv" "$G/three_sipp_esr_rvc.sv" \
-  rtl/robx_core.sv rtl/robx_soc.sv tb/tb_robx_perf.sv
+ivl_build sim/tb_robx_perf -I "$G" -I rtl \
+  $CORE \
+  rtl/robx_soc.sv tb/tb_robx_perf.sv
 
 run_check '^\[PERF\] PASS$' '\[PERF\] (FAIL|TIMEOUT)|FATAL' \
   "$VVP" -n sim/tb_robx_perf +IMEM="$(pwd)/programs/build/$PROG.hex"

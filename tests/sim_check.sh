@@ -86,3 +86,8 @@ sim_verdict() {
     echo "ERROR: testbench gave no PASS verdict"; exit 1
   fi
 }
+
+# all files of the core
+CELLS=shared/three_sipp_esr/rtl
+CORE="$CELLS/three_sipp_esr_pkg.sv $CELLS/three_sipp_esr_rvc.sv rtl/robx_pkg.sv rtl/robx_csr.sv rtl/robx_alu.sv rtl/robx_div.sv
+  rtl/robx_regfile.sv rtl/robx_rs.sv rtl/robx_fetch.sv rtl/robx_core.sv"

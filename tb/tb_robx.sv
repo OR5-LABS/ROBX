@@ -1,7 +1,7 @@
 // ============================================================================
-// tb_robx.sv — Self-checking TB for the dual-issue ROBX superscalar.
-// Prints lane-A then lane-B retires (program order) under +TRACE for cosim.
-// Also reports dual-issue rate. tohost: 1=PASS, else FAIL.
+// tb_robx.sv — Self-checking TB for the out-of-order core ROBX.
+// Prints both retired instructions of a cycle (program order) under +TRACE for cosim.
+// Also reports how often two instructions retired together. tohost: 1=PASS, else FAIL.
 // ============================================================================
 `timescale 1ns/1ps
 module tb_robx;
@@ -27,7 +27,7 @@ module tb_robx;
 
   always @(posedge clk) if(!rst) begin
     dut.dram[8191] <= cycle;
-    if(dut.dwe && dut.daddr == 32'h1000_0000) begin
+    if(dut.dwe && dut.waddr == 32'h1000_0000) begin
       $write("%c", dut.dwdata[7:0]);
       $fflush();
     end
@@ -39,7 +39,7 @@ module tb_robx;
     if(!rst) cycle<=cycle+1;
     if(tohost_we) begin
       $display("[TB] tohost write: 0x%08x at cycle %0d",tohost,cycle);
-      $display("[TB] retired=%0d  dual-issued pairs=%0d",n_ret,n_dual);
+      $display("[TB] retired=%0d  in pairs=%0d",n_ret,n_dual);
       if(tohost==32'd1) $display("[TB] PASS"); else $display("[TB] FAIL (code %0d)",tohost);
       $finish;
     end

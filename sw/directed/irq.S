@@ -20,10 +20,10 @@ _start:
     # masked: the line is high, mip shows it, nothing is taken
     li   s3, 2
     sw   s3, 0(s0)
+    fence                           # the store has reached the device
+    .rept 16
     nop
-    nop
-    nop
-    nop
+    .endr
     li   a0, 2
     bnez s1, 1f
     csrr t1, mip
@@ -50,12 +50,10 @@ _start:
     li   s4, 0
     li   s3, 7
     sw   s3, 0(s0)
+    fence                           # the store has reached the device
+    .rept 16
     nop
-    nop
-    nop
-    nop
-    nop
-    nop
+    .endr
     li   a0, 7
     li   t2, 4
     bne  s1, t2, 1f
@@ -68,6 +66,7 @@ _start:
     li   t4, 200                    # counter
 2:  li   s3, 1
     sw   s3, 0(s0)                  # timer line
+    fence
     add  t3, t3, t4
     addi t5, t4, 3
     xor  t6, t5, t3
@@ -99,5 +98,6 @@ handler:
 3:  not  t2, t2
     and  s3, s3, t2
     sw   s3, 0(s0)
+    fence                           # the line is low before MRET opens interrupts
     addi s1, s1, 1
     mret

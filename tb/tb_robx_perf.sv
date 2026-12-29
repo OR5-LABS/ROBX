@@ -1,24 +1,14 @@
-// tb_robx_perf.sv — cycle-counting + control-flow-stall instrumentation TB
-// for the ROBX OoO core. Runs a program to a tohost store and reports:
-//   * total cycles to completion
-//   * retired instruction count (from RVFI/retire trace)
-//   * cycles the FRONT-END stalled while the current instruction is a
-//     control-flow op (branch/jal/jalr) whose issue is blocked (opportunity a
-//     branch predictor could recover).
-//   vvp sim/tb_robx_perf +IMEM=programs/build/robx_bench.hex
+// tb_robx_perf.sv - runs a program to its tohost store and reports cycles, retired
+// instructions, wrong predictions and the cycles without dispatch because the reorder buffer was full.
+//   +IMEM=programs/build/robx_bench.hex
 `timescale 1ns/1ps
 module tb_robx_perf;
   logic clk = 1'b0; always #5 clk = ~clk;
   logic rst;
-  logic [31:0] tohost; logic tohost_we;
-  logic rv; logic [31:0] rpc, rins, rval; logic rwe; logic [4:0] rrd;
-
-  robx_soc dut(
-    .clk(clk), .rst(rst), .tohost(tohost), .tohost_we(tohost_we),
-    .retire_valid(rv), .retire_pc(rpc), .retire_instr(rins),
-    .retire_rd_we(rwe), .retire_rd(rrd), .retire_rd_val(rval)
-  );
-
+  logic [31:0] tohost; logic tohost_we; wire av, bv;
+  robx_soc dut(.clk, .rst, .tohost, .tohost_we,
+    .retA_valid(av), .retA_pc(), .retA_instr(), .retA_rd_we(), .retA_rd(), .retA_val(),
+    .retB_valid(bv), .retB_pc(), .retB_instr(), .retB_rd_we(), .retB_rd(), .retB_val());
   string imem_file; integer i;
   initial begin
     if (!$value$plusargs("IMEM=%s", imem_file)) begin $display("FATAL: no +IMEM"); $finish; end
@@ -27,31 +17,16 @@ module tb_robx_perf;
     rst = 1'b1; repeat (4) @(posedge clk); rst = 1'b0;
   end
 
-  integer cycle = 0;
-  integer retired = 0;
-  integer cf_stall = 0;   // cycles front-end held on a control-flow instr
-  integer cf_seen  = 0;   // cycles the current instr is control-flow
-  integer mdu_busy_c = 0; // cycles the MDU is busy (utilization)
-  integer rob_full_c = 0; // cycles issue blocked by a full ROB
-
-  // Peek core internals for instrumentation.
-  wire is_cf   = dut.u_core.is_branch | dut.u_core.is_jal | dut.u_core.is_jalr;
-  wire held    = dut.u_core.hold_front;
-
+  integer cycle = 0, retired = 0, wrong = 0, full = 0;
   always @(posedge clk) begin
     if (!rst) begin
-      cycle <= cycle + 1;
-      if (rv) retired <= retired + 1;
-      if (is_cf) begin
-        cf_seen <= cf_seen + 1;
-        if (held) cf_stall <= cf_stall + 1;
-      end
-      if (dut.u_core.mdu_busy) mdu_busy_c <= mdu_busy_c + 1;
-      if (dut.u_core.rob_structural) rob_full_c <= rob_full_c + 1;
+      cycle   <= cycle + 1;
+      retired <= retired + int'(av) + int'(bv);
+      if (dut.u_core.x0_mis) wrong <= wrong + 1;
+      if (dut.u_core.q0v && !dut.u_core.rob1) full <= full + 1;
     end
     if (tohost_we) begin
-      $display("[PERF] tohost=0x%08x  cycles=%0d  retired=%0d  cf_cycles=%0d  cf_stall_cycles=%0d  mdu_busy=%0d  rob_full=%0d",
-               tohost, cycle, retired, cf_seen, cf_stall, mdu_busy_c, rob_full_c);
+      $display("[PERF] tohost=0x%08x  cycles=%0d  retired=%0d  wrong_predictions=%0d  rob_full=%0d", tohost, cycle, retired, wrong, full);
       if (tohost == 32'd1) $display("[PERF] PASS");
       else                 $display("[PERF] FAIL code=%0d", tohost);
       $finish;

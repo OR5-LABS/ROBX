@@ -26,14 +26,10 @@ module tb_robx_rvfi;
   logic clk = 1'b0; always #5 clk = ~clk;
   logic rst;
   logic [31:0] tohost; logic tohost_we;
-  logic        rv; logic [31:0] rpc, rins, rval; logic rwe; logic [4:0] rrd;
 
-  robx_soc dut (
-    .clk(clk), .rst(rst),
-    .tohost(tohost), .tohost_we(tohost_we),
-    .retire_valid(rv), .retire_pc(rpc), .retire_instr(rins),
-    .retire_rd_we(rwe), .retire_rd(rrd), .retire_rd_val(rval)
-  );
+  robx_soc dut (.clk, .rst, .tohost, .tohost_we,
+    .retA_valid(), .retA_pc(), .retA_instr(), .retA_rd_we(), .retA_rd(), .retA_val(),
+    .retB_valid(), .retB_pc(), .retB_instr(), .retB_rd_we(), .retB_rd(), .retB_val());
 
   string  imem_file; integer i, errors = 0, checked = 0, stores = 0;
   integer neg = 0;
@@ -57,70 +53,74 @@ module tb_robx_rvfi;
     imem_at = dut.imem[pc[14:2]];
   endfunction
 
-  always @(posedge clk) begin
-    if (!rst && dut.u_core.rvfi_valid) begin
+  // stores in the order in which they retired; memory is written later, in the same order
+  logic [35:0] sq [$];
+  always @(posedge clk) for (int c = 0; c < 2; c++) begin
+    if (!rst && dut.u_core.rvfi_valid[c]) begin
       checked = checked + 1;
 
       // (a) order contiguous
-      if (dut.u_core.rvfi_order !== expect_order) begin
-        $display("[RVFI] FAIL(a): order=%0d exp=%0d", dut.u_core.rvfi_order, expect_order);
+      if (dut.u_core.rvfi_order[c] !== expect_order) begin
+        $display("[RVFI] FAIL(a): order=%0d exp=%0d", dut.u_core.rvfi_order[c], expect_order);
         errors = errors + 1;
       end
-      expect_order = dut.u_core.rvfi_order + 64'd1;
+      expect_order = dut.u_core.rvfi_order[c] + 64'd1;
 
       // (c) pc continuity across consecutive retires, EXCEPT immediately after a
       //     trapping instruction (which redirects to the trap vector). We also
       //     skip the check when THIS retire is flagged rvfi_intr (first insn of a
       //     handler) for the same reason.
-      if (have_prev && !prev_trap && !dut.u_core.rvfi_intr &&
-          (dut.u_core.rvfi_pc_rdata !== prev_pc_wdata)) begin
+      if (have_prev && !prev_trap && !dut.u_core.rvfi_intr[c] &&
+          (dut.u_core.rvfi_pc_rdata[c] !== prev_pc_wdata)) begin
         $display("[RVFI] FAIL(c): pc_rdata=%08x != prev pc_wdata=%08x (order %0d)",
-                 dut.u_core.rvfi_pc_rdata, prev_pc_wdata, dut.u_core.rvfi_order);
+                 dut.u_core.rvfi_pc_rdata[c], prev_pc_wdata, dut.u_core.rvfi_order[c]);
         errors = errors + 1;
       end
       // NEGATIVE CONTROL: corrupt the remembered pc_wdata so (c) MUST trip on the
       // next retire — proving the pc-continuity checker is load-bearing.
-      if (neg != 0) prev_pc_wdata = dut.u_core.rvfi_pc_wdata ^ 32'h4;
-      else          prev_pc_wdata = dut.u_core.rvfi_pc_wdata;
+      if (neg != 0) prev_pc_wdata = dut.u_core.rvfi_pc_wdata[c] ^ 32'h4;
+      else          prev_pc_wdata = dut.u_core.rvfi_pc_wdata[c];
       have_prev = 1'b1;
-      prev_trap = dut.u_core.rvfi_trap;
+      prev_trap = dut.u_core.rvfi_trap[c];
 
       // (f) insn defined
-      if (^dut.u_core.rvfi_insn === 1'bx) begin
-        $display("[RVFI] FAIL(f): insn X at order %0d", dut.u_core.rvfi_order);
+      if (^dut.u_core.rvfi_insn[c] === 1'bx) begin
+        $display("[RVFI] FAIL(f): insn X at order %0d", dut.u_core.rvfi_order[c]);
         errors = errors + 1;
       end
 
       // (d) insn matches memory at pc_rdata
-      if (imem_at(dut.u_core.rvfi_pc_rdata) !== dut.u_core.rvfi_insn) begin
+      if (imem_at(dut.u_core.rvfi_pc_rdata[c]) !== dut.u_core.rvfi_insn[c]) begin
         $display("[RVFI] FAIL(d): insn=%08x != imem[%08x]=%08x (order %0d)",
-                 dut.u_core.rvfi_insn, dut.u_core.rvfi_pc_rdata,
-                 imem_at(dut.u_core.rvfi_pc_rdata), dut.u_core.rvfi_order);
+                 dut.u_core.rvfi_insn[c], dut.u_core.rvfi_pc_rdata[c],
+                 imem_at(dut.u_core.rvfi_pc_rdata[c]), dut.u_core.rvfi_order[c]);
         errors = errors + 1;
       end
 
       // (b) x0 write carries wdata==0
-      if (dut.u_core.rvfi_rd_addr == 5'd0 && dut.u_core.rvfi_rd_wdata != 32'd0) begin
-        $display("[RVFI] FAIL(b): x0 wdata!=0 at order %0d", dut.u_core.rvfi_order);
+      if (dut.u_core.rvfi_rd_addr[c] == 5'd0 && dut.u_core.rvfi_rd_wdata[c] != 32'd0) begin
+        $display("[RVFI] FAIL(b): x0 wdata!=0 at order %0d", dut.u_core.rvfi_order[c]);
         errors = errors + 1;
       end
 
       // (e) store: wmask non-zero, and the DRAM word actually reflects the write.
       //     rvfi_insn opcode STORE (0100011) => a committed store this cycle.
-      if (dut.u_core.rvfi_insn[6:0] == 7'b0100011) begin
+      if (dut.u_core.rvfi_insn[c][6:0] == 7'b0100011) begin
         stores = stores + 1;
-        if (dut.u_core.rvfi_mem_wmask == 4'd0) begin
-          $display("[RVFI] FAIL(e): store wmask==0 at order %0d", dut.u_core.rvfi_order);
+        if (dut.u_core.rvfi_mem_wmask[c] == 4'd0) begin
+          $display("[RVFI] FAIL(e): store wmask==0 at order %0d", dut.u_core.rvfi_order[c]);
           errors = errors + 1;
         end
-        // the committed store drives dmem this cycle; check the byte-lanes it
-        // claims to write are the ones the core's dmem write mask asserts.
-        if (dut.u_core.rvfi_mem_wmask !== dut.dmem_be) begin
-          $display("[RVFI] FAIL(e): wmask=%b != dmem_be=%b (order %0d)",
-                   dut.u_core.rvfi_mem_wmask, dut.dmem_be, dut.u_core.rvfi_order);
-          errors = errors + 1;
-        end
+        sq.push_back({dut.u_core.rvfi_mem_addr[c], dut.u_core.rvfi_mem_wmask[c]});
       end
+    end
+    // the write on the memory port belongs to the oldest retired store
+    if (c == 1 && !rst && dut.u_core.dmem_we) begin
+      if (sq.size() == 0 || sq[0] !== {dut.waddr, dut.dbe}) begin
+        $display("[RVFI] FAIL(e): memory write %08x/%b is not the oldest retired store", dut.waddr, dut.dbe);
+        errors = errors + 1;
+      end
+      if (sq.size() != 0) void'(sq.pop_front());
     end
   end
 

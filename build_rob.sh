@@ -15,10 +15,9 @@ mkdir -p sim programs/build
 "$PYTHON" shared/sw/bin2hex.py programs/build/robx_rob.bin programs/build/robx_rob.hex
 
 echo "Building ROBX ROB directed testbench..."
-ivl_build sim/tb_robx_rob -g2012 -I "$G" -I rtl \
-  "$G/three_sipp_esr_pkg.sv" "$G/three_sipp_esr_alu.sv" "$G/three_sipp_esr_regfile.sv" \
-  "$G/three_sipp_esr_muldiv.sv" "$G/three_sipp_esr_immgen.sv" "$G/three_sipp_esr_rvc.sv" \
-  rtl/robx_core.sv rtl/robx_soc.sv tb/tb_robx_rob.sv
+ivl_build sim/tb_robx_rob -I "$G" -I rtl \
+  $CORE \
+  rtl/robx_soc.sv tb/tb_robx_rob.sv
 
 echo "Running ROBX ROB directed test..."
 run_check '^\[TB\] PASS$' '\[TB\] (FAIL|TIMEOUT)|FATAL' \
