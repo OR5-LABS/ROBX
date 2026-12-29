@@ -21,6 +21,7 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
   output wire [31:0] c_mstatus, c_mie, c_mtvec, c_mscratch, c_mepc, c_mcause, c_mtval, output wire [63:0] c_minstret,
   output logic       perr,                        // the core broke the memory protocol
   output wire        irdr,                        // fetch starts an instruction again
+  output wire        p_dev, p_devsq,              // a device region is read; the read had to wait
   output wire        p_da, p_db, p_wea, p_web, p_cus, p_ca, p_cb, p_fl, p_ser,
   output wire [2:0]  p_f3, output wire [4:0] p_rda, p_rdb, output wire [3:0] p_tail, p_fin, output wire [15:0] p_ftag);
   wire [31:0] ia_e, ia_o, ra, da, dw, dr; wire ien, dre, dwe; wire [3:0] dbe;
@@ -61,6 +62,9 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
       if (c.cmA && c.head == dev_t) dev_v <= 1'b0;
     end
   end
+  logic held; always_ff @(posedge clk) held <= !rst && c.m_v && c.m_ld && c.m_dev && !c.dev_ok && (c.sq_cnt != 0 || c.cnt > 1);
+  logic was; always_ff @(posedge clk) was <= !rst && c.m_v && c.m_hold && (was || held);
+  assign p_dev = acc && IO[ra[31:28]] && !c.s_busy, p_devsq = was || held;
   logic ho_r, ho_w; logic [31:0] ho_ra; logic [67:0] ho_wa;
   // ---- data reads: accepted in order, answered in order
   logic [31:0] q [0:15]; logic [7:0] qt [0:15]; logic [3:0] qw, qr; logic [4:0] qn; logic [31:0] rd_q;

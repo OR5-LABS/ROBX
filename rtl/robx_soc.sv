@@ -43,12 +43,20 @@ module robx_soc
   wire [DAW-1:0] dramidx = raddr[DAW+1:2], dwidx = waddr[DAW+1:2];
   wire [IAW-1:0] didx    = raddr[IAW+1:2];
   // test device: a write to TOHOST_ADDR + 16 sets the interrupt lines {external, software, timer}
+  // test devices whose reads are not what was written last:
+  //   TOHOST_ADDR + 32  reads the inverse of the last write to it
+  //   TOHOST_ADDR + 36  reads how often it was read before
+  //   TOHOST_ADDR + 40  reads the last write to TOHOST_ADDR + 32
+  logic [31:0] dev_w, dev_n;
+  wire dev = (raddr[31:4] == TOHOST_ADDR[31:4] + 28'd2);
   logic [2:0] irq_lines;
   logic twe; logic [XLEN-1:0] tr; assign tohost = tr; assign tohost_we = twe;
   always_ff @(posedge clk) begin
     irdata_e <= imem[iaddr_e[IAW+1:2]];
     irdata_o <= imem[iaddr_o[IAW+1:2]];
-    drdata   <= in_dram ? dram[dramidx] : in_imem ? imem[didx] : 32'h0;
+    drdata   <= in_dram ? dram[dramidx] : in_imem ? imem[didx] : !dev ? 32'h0 : (raddr[3:2] == 2'd0) ? ~dev_w : (raddr[3:2] == 2'd1) ? dev_n : dev_w;
+    if (rst) dev_n <= 32'd0; else if (dre && dev && raddr[3:2] == 2'd1) dev_n <= dev_n + 32'd1;
+    if (rst) dev_w <= 32'd0; else if (dwe && waddr == TOHOST_ADDR + 32'd32) dev_w <= dwdata;
     twe <= 1'b0;
     if (rst) irq_lines <= 3'd0;
     else if (dwe && waddr == TOHOST_ADDR + 32'd16) irq_lines <= dwdata[2:0];

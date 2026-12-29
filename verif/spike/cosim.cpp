@@ -48,6 +48,7 @@ int main(int ac, char **av) {
       rob.cycle(t);
       if (t.perr) return fail("memory protocol: access while the memory is busy, or an address on the wrong port");
       high &= t.irq;
+      if (t.p_dev) seen[t.p_devsq ? "device read that waited for older stores or instructions" : "device read"]++;
       if (t.irdr) seen["fetch starts an instruction again without prediction (irdr), cycles"]++;
       if (pd.v) { pd.v = false; static const char *nm[] = {"mstatus", "mie", "mtvec", "mscratch", "mepc", "mcause", "mtval"}; static const int num[] = {0x300, 0x304, 0x305, 0x340, 0x341, 0x342, 0x343};
         u32 d[] = {t.c_mstatus, t.c_mie, t.c_mtvec, t.c_mscratch, t.c_mepc, t.c_mcause, t.c_mtval};
