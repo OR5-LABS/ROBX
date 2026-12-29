@@ -26,14 +26,24 @@ package robx_pkg;
   // A producer announces its result two clocks before the result register holds it, so that
   // a reader can leave its queue in the next clock.
   typedef struct packed {
-    logic [2:0]       an_v;                 // announced in this cycle
-    tag_t [2:0]       an_tag;
+    // Announced in this cycle. The places of queue 0 (bits 3:0) and of queue 1 (7:4) announce
+    // for themselves when they are selected, so that a reader compares its tag beside the
+    // selection and not behind it. Bit 8: multiply or divide of queue 1; bit 9: load.
+    logic [9:0]       an_v;
+    tag_t [9:0]       an_tag;
     logic [2:0]       aq_v;                 // announced in the last cycle: in the register in the next cycle
     tag_t [2:0]       aq_tag;
     logic [2:0]       w_v;                  // in the result register now
     tag_t [2:0]       w_tag;
     logic [2:0][31:0] w_val;
   } bus_t;
+
+  // which result bus announces tag t?
+  function automatic logic [2:0] an_match(input tag_t t, input bus_t b);
+    logic [9:0] h;
+    for (int i = 0; i < 10; i++) h[i] = b.an_v[i] && (b.an_tag[i] == t);
+    an_match = {h[9], |h[8:4], |h[3:0]};
+  endfunction
 
   // operand of a waiting instruction
   typedef struct packed {

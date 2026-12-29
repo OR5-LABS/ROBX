@@ -44,7 +44,7 @@ module robx_core
   parameter bit          IRQ_EN    = 1'b1,   // timer, software and external interrupt
   parameter bit          IMEM_WAIT = 1'b0,   // the input imem_stall is used
   // device regions: bit n stands for the addresses n000_0000 to nFFF_FFFF
-  parameter logic [15:0] IO_REGION = 16'hFEFE,
+  parameter logic [15:0] IO_REGION = 16'h7E7E,
   parameter int unsigned SQ_N      = 4,      // store queue
   parameter int unsigned LQW       = 3,      // log2 of the loads that can wait for memory
   parameter int unsigned BTB_BITS  = 9,
@@ -264,7 +264,8 @@ module robx_core
   // Buses, reorder buffer state
   // ==========================================================================
   bus_t        bus;
-  logic [2:0]  an_v;   tag_t [2:0] an_tag;
+  logic [9:0]  an_v;   tag_t [9:0] an_tag;
+  logic [2:0]  sl_v;   tag_t [2:0] sl_tag;   // the same, one for each bus
   logic [2:0]  aq_v;   tag_t [2:0] aq_tag;
   logic [2:0]  w_v;                          // writes a register
   logic [2:0]  w_done;                       // finishes a reorder buffer entry
@@ -349,8 +350,8 @@ module robx_core
   always_comb for (int k = 0; k < 4; k++) begin
     logic b; tag_t t; logic [1:0] l; logic [2:0] man, maq, mw;
     b = rat_busy[rf_ra[k]]; t = rat_tag[rf_ra[k]]; l = rat_loc[rf_ra[k]];
+    man = an_match(t, bus) & {3{b}};
     for (int j = 0; j < 3; j++) begin
-      man[j] = b && bus.an_v[j] && (bus.an_tag[j] == t);
       maq[j] = b && bus.aq_v[j] && (bus.aq_tag[j] == t);
       mw[j]  = b && bus.w_v[j]  && (bus.w_tag[j]  == t);
     end
@@ -507,16 +508,16 @@ module robx_core
   logic [1:0] sel_k1;
   logic       m_hold, div_act, div_inj, x1_mul;
   robx_rs #(.PW($bits(pay0_t))) u_q0 (.clk, .clr, .bus, .in_v(in_v[0]), .in_tag, .in_we, .in_ord(ord0), .in_kind(kind0), .in_a, .in_b, .in_pay(in_p0),
-    .room1(rs_room1[0]), .room2(rs_room2[0]), .cnt(rs_cnt[0]), .kind_ok(4'b1111), .sel_v(sel_v[0]), .sel_tag(sel_tag[0]), .sel_we(sel_we[0]),
+    .room1(rs_room1[0]), .room2(rs_room2[0]), .cnt(rs_cnt[0]), .kind_ok(4'b1111), .an_v(an_v[3:0]), .an_tag(an_tag[3:0]), .sel_v(sel_v[0]), .sel_tag(sel_tag[0]), .sel_we(sel_we[0]),
     .sel_kind(), .sel_a(sel_a[0]), .sel_b(sel_b[0]), .sel_pay(sel_p0));
   // The result register of queue 1 takes an ALU result, a product or a quotient. A product comes
   // one cycle later than an ALU result: behind a multiply no ALU instruction starts.
   robx_rs #(.PW($bits(pay1_t))) u_q1 (.clk, .clr, .bus, .in_v(in_v[1]), .in_tag, .in_we, .in_ord(ord1), .in_kind(kind1), .in_a, .in_b, .in_pay(in_p1),
-    .room1(rs_room1[1]), .room2(rs_room2[1]), .cnt(rs_cnt[1]), .kind_ok({1'b0, !div_act, 1'b1, !x1_mul && !div_inj}),
+    .room1(rs_room1[1]), .room2(rs_room2[1]), .cnt(rs_cnt[1]), .kind_ok({1'b0, !div_act, 1'b1, !x1_mul && !div_inj}), .an_v(an_v[7:4]), .an_tag(an_tag[7:4]),
     .sel_v(sel_v[1]), .sel_tag(sel_tag[1]), .sel_we(sel_we[1]),
     .sel_kind(sel_k1), .sel_a(sel_a[1]), .sel_b(sel_b[1]), .sel_pay(sel_p1));
   robx_rs #(.PW($bits(pay2_t))) u_q2 (.clk, .clr, .bus, .in_v(in_v[2]), .in_tag, .in_we, .in_ord(ordm), .in_kind(kind0), .in_a, .in_b(in_m), .in_pay(in_p2),
-    .room1(rs_room1[2]), .room2(rs_room2[2]), .cnt(rs_cnt[2]), .kind_ok({4{!m_hold}}), .sel_v(sel_v[2]), .sel_tag(sel_tag[2]), .sel_we(sel_we[2]),
+    .room1(rs_room1[2]), .room2(rs_room2[2]), .cnt(rs_cnt[2]), .kind_ok({4{!m_hold}}), .an_v(), .an_tag(), .sel_v(sel_v[2]), .sel_tag(sel_tag[2]), .sel_we(sel_we[2]),
     .sel_kind(), .sel_a(sel_a[2]), .sel_b(sel_b[2]), .sel_pay(sel_p2));
 
   // ==========================================================================
@@ -532,7 +533,7 @@ module robx_core
     x0_we <= sel_we[0]; x0_tag <= sel_tag[0]; x0_p <= sel_p0;
     x0_a <= sel_a[0].val; x0_b <= sel_b[0].val; x0_sa <= bsel(sel_a[0]); x0_sb <= bsel(sel_b[0]);
   end
-  assign an_v[0] = sel_v[0] && sel_we[0], an_tag[0] = sel_tag[0];
+  assign sl_v[0] = sel_v[0] && sel_we[0], sl_tag[0] = sel_tag[0];
   wire [31:0] a0 = mux4(x0_sa, x0_a, w_val[0], w_val[1], w_val[2]);
   wire [31:0] b0 = mux4(x0_sb, x0_b, w_val[0], w_val[1], w_val[2]);
   logic [31:0] y0;
@@ -627,8 +628,10 @@ module robx_core
     end
     if (x1_div) begin div_tag <= x1_tag; div_we <= x1_we; div_rd <= x1_p.rd; end
   end
-  assign an_v[1]   = (sel_v[1] && sel_k1 == 2'd0 && sel_we[1]) || (x1_mul && x1_we) || (div_inj && div_we);
-  assign an_tag[1] = x1_mul ? x1_tag : div_inj ? div_tag : sel_tag[1];
+  assign an_v[8]   = (x1_mul && x1_we) || (div_inj && div_we);
+  assign an_tag[8] = x1_mul ? x1_tag : div_tag;
+  assign sl_v[1]   = (sel_v[1] && sel_k1 == 2'd0 && sel_we[1]) || an_v[8];
+  assign sl_tag[1] = (x1_mul || div_inj) ? an_tag[8] : sel_tag[1];
   always_ff @(posedge clk) begin
     w_done[1] <= (x1_v || m2_v || x1_dres) && !clr;
     w_v[1]    <= ((x1_v && x1_we) || (m2_v && m2_we) || (x1_dres && div_we)) && !clr;
@@ -651,13 +654,15 @@ module robx_core
   wire [1:0]   off  = agu[1:0];
   wire         lq_full = lq_cnt[LQW], sq_full = (sq_cnt == 3'(SQ_N));
   // an access that crosses a word boundary takes a second cycle here
-  wire         xing  = !m_beat2 && ((m_mw == 2'd2 && off != 2'b00) || (m_mw == 2'd1 && off == 2'b11));
+  // (m_xt: for each value of the low two bits of the base, prepared when the instruction leaves the queue)
+  logic [3:0]  m_xt;
+  wire         xing  = m_xt[base[1:0]];
   // Can this be a device? Decided from the base register and the sign of the offset, in time for
-  // the wake-up of the readers. A base less than 4 KB in front of a device region with a positive
-  // offset, or less than 4 KB behind one with a negative offset, counts as a device as well.
+  // the wake-up of the readers. A base less than 16 MB in front of a device region with a positive
+  // offset, or less than 16 MB behind one with a negative offset, counts as a device as well.
   wire [3:0]   rgn   = base[31:28];
-  wire         m_dev = IO_REGION[rgn] || (m_imm[31] ? IO_REGION[rgn - 4'd1] && !(|base[27:12])
-                                                    : IO_REGION[rgn + 4'd1] &&  (&base[27:12]));
+  wire         m_dev = IO_REGION[rgn] || (m_imm[31] ? IO_REGION[rgn - 4'd1] && !(|base[27:24])
+                                                    : IO_REGION[rgn + 4'd1] &&  (&base[27:24]));
   logic        dev_ok;                       // the load in X is the oldest instruction, no store waits
   wire         ld_ok = !lq_full && (!m_dev || dev_ok);
   wire         m_acc = m_v && (m_ld ? (dmem_rready && ld_ok) : !sq_full);
@@ -670,11 +675,15 @@ module robx_core
     else if (!m_hold) m_v <= sel_v[2];
     if (m_hold) begin                        // stays: keep the operands
       m_base <= base; m_sd <= sd; m_sa <= 2'd0; m_sb <= 2'd0;
-      if (m_acc) begin m_beat2 <= 1'b1; m_imm <= m_imm + 32'd4; end
+      if (m_acc) begin m_beat2 <= 1'b1; m_xt <= 4'd0; m_imm <= m_imm + 32'd4; end
     end else begin
       m_we <= sel_we[2]; m_ld <= sel_p2.load; m_uns <= sel_p2.uns; m_mw <= sel_p2.mw; m_tag <= sel_tag[2]; m_rd <= sel_p2.rd;
       m_base <= sel_a[2].val; m_sd <= sel_b[2].val; m_sa <= bsel(sel_a[2]); m_sb <= bsel(sel_b[2]);
       m_imm <= {{20{sel_p2.imm[11]}}, sel_p2.imm}; m_beat2 <= 1'b0;
+      for (int i = 0; i < 4; i++) begin
+        automatic logic [1:0] o = 2'(i) + sel_p2.imm[1:0];
+        m_xt[i] <= (sel_p2.mw == 2'd2 && o != 2'b00) || (sel_p2.mw == 2'd1 && o == 2'b11);
+      end
     end
   end
 
@@ -750,8 +759,9 @@ module robx_core
   lqe_t        r;
   logic [3:0]  r_fm;
   logic [31:0] r_fd, ld_w0;
-  assign an_v[2]   = dmem_rsoon && lq_out.we && lq_out.last && !lq_out.kill && !flush_q;
-  assign an_tag[2] = lq_out.tag;
+  assign an_v[9]   = dmem_rsoon && lq_out.we && lq_out.last && !lq_out.kill && !flush_q;
+  assign an_tag[9] = lq_out.tag;
+  assign sl_v[2]   = an_v[9], sl_tag[2] = lq_out.tag;
   always_ff @(posedge clk) begin
     if (rst) begin lq_cnt <= '0; lq_w <= '0; lq_r <= '0; lv_v <= 1'b0; r_v <= 1'b0; end
     else begin
@@ -784,7 +794,7 @@ module robx_core
     w_tag[2]  <= r.tag; w_rd[2] <= r.rd;
     w_val[2]  <= (r.mw == 2'd0) ? {{24{!r.uns && ld_sh[7]}},  ld_sh[7:0]} :
                  (r.mw == 2'd1) ? {{16{!r.uns && ld_sh[15]}}, ld_sh[15:0]} : ld_sh[31:0];
-    aq_v <= clr ? 3'd0 : an_v; aq_tag <= an_tag;
+    aq_v <= clr ? 3'd0 : sl_v; aq_tag <= sl_tag;
   end
 
   // ==========================================================================
@@ -936,7 +946,7 @@ module robx_core
   logic        cA_trap;
   logic [31:1] cA_pc, cB_pc;
   logic [31:0] cA_instr, cB_instr;
-  logic [1:0]  q_ret, q_evb, q_evt, q_evl, q_evs;
+  logic [1:0]  q_ret;
   always_ff @(posedge clk) begin
     cA_v    <= !rst && (cmA || (s_do && !s_int));
     cB_v    <= !rst && cmB;
@@ -949,10 +959,6 @@ module robx_core
     {cA_pc, cA_instr} <= s_do ? {s_pc, s_instr} : rp_r[head[0]];
     {cB_pc, cB_instr} <= rp_r[!head[0]];
     q_ret <= rst ? 2'd0 : {1'b0, cmA} + {1'b0, cmB};
-    q_evb <= rst ? 2'd0 : {1'b0, cmA && hA.br} + {1'b0, cmB && hB.br};
-    q_evt <= rst ? 2'd0 : {1'b0, cmA && hA.br && tkn[head]} + {1'b0, cmB && hB.br && tkn[head1]};
-    q_evl <= rst ? 2'd0 : {1'b0, cmA && hA.ld} + {1'b0, cmB && hB.ld};
-    q_evs <= rst ? 2'd0 : {1'b0, cmA && hA.st} + {1'b0, cmB && hB.st};
   end
   assign retA_valid = cA_v; assign retA_pc = {cA_pc, 1'b0}; assign retA_instr = cA_instr;
   assign retA_rd_we = cA_we; assign retA_rd = cA_rd; assign retA_val = cA_val;
@@ -969,7 +975,12 @@ module robx_core
     .trap_set(s_do && s_trap), .trap_cause({1'b0, s_cause}), .trap_interrupt(s_int),
     .trap_epc({s_pc, 1'b0}), .trap_tval(s_tval),
     .mret(s_ok && s_d.mret), .retire(s_ok ? 2'd1 : q_ret),
-    .ev_branch(q_evb), .ev_brtaken(q_evt), .ev_load(s_ok ? {1'b0, s_amo && !s_sc} : q_evl), .ev_store(s_ok ? {1'b0, s_amo && !s_lr} : q_evs),
+    // events, one cycle earlier than q_ret
+    .ev_retire (s_ok ? 2'd1 : {1'b0, cmA} + {1'b0, cmB}),
+    .ev_branch ({1'b0, cmA && hA.br} + {1'b0, cmB && hB.br}),
+    .ev_brtaken({1'b0, cmA && hA.br && tkn[head]} + {1'b0, cmB && hB.br && tkn[head1]}),
+    .ev_load (s_ok ? {1'b0, s_amo && !s_sc} : {1'b0, cmA && hA.ld} + {1'b0, cmB && hB.ld}),
+    .ev_store(s_ok ? {1'b0, s_amo && !s_lr} : {1'b0, cmA && hA.st} + {1'b0, cmB && hB.st}),
     .irq_timer(IRQ_EN && irq_timer), .irq_soft(IRQ_EN && irq_soft), .irq_ext(IRQ_EN && irq_ext),
     .tw_o(), .mtvec_o(mtvec_w), .mepc_o(mepc_w), .irq_req, .irq_cause);
 

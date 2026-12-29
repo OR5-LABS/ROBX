@@ -34,6 +34,8 @@ module robx_rs
   output logic [2:0]      cnt,
   // leaving instruction
   input  logic [3:0]      kind_ok,          // kinds that may leave in this cycle
+  output logic [3:0]      an_v,             // places that are selected and write a register (kind 0 only)
+  output tag_t [3:0]      an_tag,
   output logic            sel_v,
   output tag_t            sel_tag,
   output logic            sel_we,
@@ -58,6 +60,7 @@ module robx_rs
     for (int i = 0; i < 4; i++) gnt[i] = cand[i] && !(|(old[i] & cand));
     si = {gnt[3] | gnt[2], gnt[3] | gnt[1]};
   end
+  always_comb for (int i = 0; i < 4; i++) begin an_v[i] = gnt[i] && we[i] && (kind[i] == 2'd0); an_tag[i] = tag[i]; end
   assign sel_v    = |cand;
   assign sel_tag  = tag[si];
   assign sel_we   = we[si];
@@ -70,7 +73,7 @@ module robx_rs
   endfunction
   function automatic opnd_t nxt(input opnd_t o, input bus_t bs);
     logic [2:0] m;
-    for (int k = 0; k < 3; k++) m[k] = bs.an_v[k] && (bs.an_tag[k] == o.tag);
+    m = an_match(o.tag, bs);
     nxt = o;
     nxt.val = now(o, bs);
     nxt.f2  = o.f1;

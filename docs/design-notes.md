@@ -58,7 +58,7 @@ since.
 - **Devices.** `IO_REGION` has one bit for each top address digit. A load from such a region waits
   until it is the oldest instruction and the store queue is empty. Devices see each access once, in program
   order, and never a load from a wrong path. The region is found from the base register: a base less than
-  4 KB in front of a device region with a positive offset, or less than 4 KB behind it with a negative
+  16 MB in front of a device region with a positive offset, or less than 16 MB behind it with a negative
   offset, counts as a device too.
 - A store reaches its device some cycles after the store instruction. Software that depends on the effect,
   for example clearing an interrupt before `MRET`, needs a `FENCE`.
@@ -115,7 +115,7 @@ The debug port (halt, resume, register access) is unchanged.
 | `RVC_PAIR` | 1 | 16-bit instructions can be paired in fetch |
 | `IRQ_EN` | 1 | timer, software and external interrupt; with 0 `mie` reads zero |
 | `IMEM_WAIT` | 0 | use the input `imem_stall` |
-| `IO_REGION` | `16'hFEFE` | device regions: all but `0xxx_xxxx` and `8xxx_xxxx` |
+| `IO_REGION` | `16'h7E7E` | device regions: all but the top digits 0, 7, 8 and F |
 | `SQ_N`, `LQW` | 4, 3 | places in the store queue; log2 of the loads on the way |
 | `BTB_BITS`, `BTB_TAG` | 9, 6 | index and tag bits of the target entries |
 

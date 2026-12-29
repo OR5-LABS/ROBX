@@ -60,6 +60,8 @@ module robx_csr
   // drive HPM events  leave them unconnected,
   // exactly like irq_* below. (No SV default-port value: sv2v emits those as regs,
   // which yosys rejects as "input port declared as register" and blocks synthesis.)
+  // They come one cycle before `retire` counts the same instructions; ev_retire is their number.
+  input  logic [1:0]        ev_retire,
   input  logic [1:0]        ev_branch,     // a branch retired
   input  logic [1:0]        ev_brtaken,    // a taken branch retired
   input  logic [1:0]        ev_load,       // a load retired
@@ -150,7 +152,7 @@ module robx_csr
   function automatic logic [1:0] ev_occurs(input logic [5:0] ev);
     unique case (ev)
       HPM_EV_CYCLE  : ev_occurs = 2'd1;
-      HPM_EV_INSTRET: ev_occurs = retire;
+      HPM_EV_INSTRET: ev_occurs = ev_retire;
       HPM_EV_BRANCH : ev_occurs = ev_branch;
       HPM_EV_BRTAKEN: ev_occurs = ev_brtaken;
       HPM_EV_LOAD   : ev_occurs = ev_load;
@@ -211,6 +213,11 @@ module robx_csr
     endcase
   end
 
+  // The programmable counters add the events of the cycle before. A write to a counter drops the
+  // events of its own cycle.
+  logic [1:0] hpm_inc [3:6];
+  always_ff @(posedge clk) for (int k = 3; k <= 6; k++)
+    hpm_inc[k] <= (rst || (csr_we && !trap_set && !mret && (csr_addr == 12'hB00 + 12'(k) || csr_addr == 12'hB80 + 12'(k)))) ? 2'd0 : ev_occurs(mhpmevent[k]);
   // ---- write / trap / counters --------------------------------------------
   always_ff @(posedge clk) begin
     if (rst) begin
@@ -238,7 +245,7 @@ module robx_csr
       // ---- Zihpm: each programmable counter increments when its selected event
       //      occurs this cycle. A same-cycle software write (below) overrides.
       for (jb = 3; jb <= 6; jb = jb + 1)
-        mhpmcounter[jb] <= mhpmcounter[jb] + 64'(ev_occurs(mhpmevent[jb]));
+        mhpmcounter[jb] <= mhpmcounter[jb] + 64'(hpm_inc[jb]);
 
       if (trap_set) begin
         // Enter trap: save context+priv, disable interrupts, vector to mtvec.
