@@ -1,66 +1,98 @@
 // ROBX with one clocked memory for instructions and data (256 KB, repeated over the address
-// space). The retire ports show the pair that left the execute stage one cycle ago; the CSR
-// outputs show the state after that pair. cosim.cpp takes A, then B.
+// space). The retire ports show the instructions that left the reorder buffer one cycle ago.
+// cosim.cpp takes A, then B. The p_* outputs show what enters, finishes and leaves the
+// reorder buffer; the reference of the custom instructions is computed from them.
+// STALL=1: instruction fetch waits at random, data reads are answered after a random time (up to
+// eight on the way), writes are accepted at random. STALL=2: data reads always take LAT cycles.
 // BTB_BITS and BTB_TAG: a small target buffer makes entries of different instructions collide.
-module dut #(parameter bit STALL = 0, IRQ_EN = 1, parameter int unsigned BTB_BITS = 9, BTB_TAG = 8) (
+module dut #(parameter int STALL = 0, LAT = 1, parameter bit IRQ_EN = 1, parameter int unsigned BTB_BITS = 9, BTB_TAG = 6) (
   input wire clk, rst, input wire [2:0] irq,      // external, software, timer
   output wire        av, bv, atrap, aintr, awe, bwe,
   output wire [31:0] apc, ain, aval, bpc, bin, bval, apcw, bpcw, ars1v, ars2v, brs1v, brs2v,
   output wire [4:0]  ard, brd, ars1, ars2, brs1, brs2,
   output wire [3:0]  awmask, bwmask,              // RVFI: the instruction stored
-  output logic [2:0] rmip,                        // interrupt lines when that pair executed
-  output wire        irq_now,                     // an interrupt is taken in this cycle, after the pair above
+  output logic [2:0] rmip,                        // interrupt lines when the CSR was read
+  output wire        irq_now,                     // an interrupt is taken in this cycle, after the instructions above
   output logic [2:0] pmip,                        // lines when the core chose it
   output wire [3:0]  irq_cause, output wire [31:0] irq_pc,
   output wire        wv, output wire [31:0] wa, wd, output wire [3:0] wb,   // data write in this cycle
   output wire [31:0] c_mstatus, c_mie, c_mtvec, c_mscratch, c_mepc, c_mcause, c_mtval, output wire [63:0] c_minstret,
-  output logic       perr,
-  output wire        irdr);                       // fetch starts an instruction again (-DFETCH_IRDR: the fetch unit has this signal)                       // an access was started while the memory was busy
-  wire [31:0] ia_e, ia_o, da, dw; wire ien, dre, dwe; wire [3:0] dbe;
+  output logic       perr,                        // the core broke the memory protocol
+  output wire        irdr,                        // fetch starts an instruction again
+  output wire        p_da, p_db, p_wea, p_web, p_cus, p_ca, p_cb, p_fl, p_ser,
+  output wire [2:0]  p_f3, output wire [4:0] p_rda, p_rdb, output wire [3:0] p_tail, p_fin, output wire [15:0] p_ftag);
+  wire [31:0] ia_e, ia_o, ra, da, dw, dr; wire ien, dre, dwe; wire [3:0] dbe;
   logic [31:0] memc [0:65535] /*verilator public_flat_rw*/;
-  // STALL=1: every access waits a random number of cycles (none in half of the cases). Read data is there
-  // in the first cycle without mem_stall, in all other cycles there is garbage.
-  logic [31:0] lfsr, ire, iro, dr, iqe, iqo, dq; logic busy, ip, dp;
-  always_ff @(posedge clk) lfsr <= rst ? 32'h1 : {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
-  wire wait_more = STALL && lfsr[0];
+  logic [31:0] lfsr, l2, ire, iro, iqe, iqo; logic busy, ip;
   always_ff @(posedge clk) begin
-    ire <= 32'hDEAD_BEEF; iro <= 32'hDEAD_BEEF; dr <= 32'hDEAD_BEEF;
-    if (rst) begin busy <= 1'b0; ip <= 1'b0; dp <= 1'b0; perr <= 1'b0; end
-    else if (busy) begin
-      if (ien || dre || dwe) perr <= 1'b1;
-      if (!wait_more) begin busy <= 1'b0; if (ip) begin ire <= iqe; iro <= iqo; end if (dp) dr <= dq; end
-    end else if (ien || dre || dwe) begin
-      ip <= ien; dp <= dre; iqe <= memc[ia_e[17:2]]; iqo <= memc[ia_o[17:2]]; dq <= memc[da[17:2]];
-      if (wait_more) busy <= 1'b1;
-      else begin if (ien) begin ire <= memc[ia_e[17:2]]; iro <= memc[ia_o[17:2]]; end if (dre) dr <= memc[da[17:2]]; end
-    end
-    if (!rst && (ia_e[2] || !ia_o[2])) perr <= 1'b1;      // even and odd word ports
-    if (dwe && !rst) for (int i = 0; i < 4; i++) if (dbe[i]) memc[da[17:2]][8*i +: 8] <= dw[8*i +: 8];
+    lfsr <= rst ? 32'h1 : {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
+    l2   <= rst ? 32'h5A5A_1234 : {l2[0], l2[31:1]} ^ (l2[0] ? 32'h0020_0003 : 32'd0);
   end
-  assign wv = dwe && !rst, wa = da, wd = dw, wb = dbe;
+  // ---- instructions
+  wire wait_more = (STALL == 1) && lfsr[0] && lfsr[7];
+  always_ff @(posedge clk) begin
+    ire <= 32'hDEAD_BEEF; iro <= 32'hDEAD_BEEF;
+    if (rst) begin busy <= 1'b0; ip <= 1'b0; perr <= 1'b0; end
+    else if (busy) begin
+      if (ien) perr <= 1'b1;
+      if (!wait_more) begin busy <= 1'b0; if (ip) begin ire <= iqe; iro <= iqo; end end
+    end else if (ien) begin
+      ip <= ien; iqe <= memc[ia_e[17:2]]; iqo <= memc[ia_o[17:2]];
+      if (wait_more) busy <= 1'b1; else begin ire <= memc[ia_e[17:2]]; iro <= memc[ia_o[17:2]]; end
+    end
+    if (!rst && (ia_e[2] || !ia_o[2] || (ra[1:0] != 2'b00 && dre) || (da[1:0] != 2'b00 && dwe) || (dwe && dbe == 4'd0))) perr <= 1'b1;
+    if (dwe && dwrdy && !rst) for (int i = 0; i < 4; i++) if (dbe[i]) memc[da[17:2]][8*i +: 8] <= dw[8*i +: 8];
+    // what the core offered and was not accepted must stay
+    ho_r <= !rst && dre && !drrdy; ho_ra <= ra; ho_w <= !rst && dwe && !dwrdy; ho_wa <= {da, dw, dbe};
+    if (ho_w && (!dwe || ho_wa != {da, dw, dbe})) perr <= 1'b1;
+  end
+  logic ho_r, ho_w; logic [31:0] ho_ra; logic [67:0] ho_wa;
+  // ---- data reads: accepted in order, answered in order
+  logic [31:0] q [0:15]; logic [7:0] qt [0:15]; logic [3:0] qw, qr; logic [4:0] qn; logic [31:0] rd_q;
+  wire slow = l2[20];                             // long and short answer times alternate
+  wire drrdy = (STALL != 1) || (qn < 5'd12 && (lfsr[3:2] != 2'b00));
+  wire dwrdy = (STALL != 1) || (lfsr[5:4] != 2'b00);
+  wire acc = dre && drrdy;
+  // bytes written in the same cycle are undefined
+  wire [31:0] now_w = memc[ra[17:2]] ^ ((dwe && dwrdy && da[17:2] == ra[17:2]) ? {{8{dbe[3]}}, {8{dbe[2]}}, {8{dbe[1]}}, {8{dbe[0]}}} : 32'd0);
+  wire same = acc && qn == 5'd0 && ((STALL == 0) || (STALL == 1 && lfsr[9:8] != 2'b00) || (STALL == 2 && LAT == 1));
+  wire old_ = (qn != 5'd0) && ((STALL == 1) ? (slow ? lfsr[13:10] == 4'd0 : lfsr[10]) : (qt[qr] == 8'd0));
+  wire soon = same || old_;
+  always_ff @(posedge clk) begin
+    rd_q <= soon ? (same ? now_w : q[qr]) : 32'hDEAD_BEEF;
+    if (rst) begin qw <= '0; qr <= '0; qn <= '0; end
+    else begin
+      if (acc && !same) begin q[qw] <= now_w; qw <= qw + 4'd1; end
+      if (old_) qr <= qr + 4'd1;
+      qn <= qn + 5'(acc && !same) - 5'(old_);
+    end
+    for (int i = 0; i < 16; i++) if (qt[i] != 8'd0) qt[i] <= qt[i] - 8'd1;
+    if (acc) qt[qw] <= 8'(LAT - 2);
+  end
+  assign dr = rd_q;
+  assign wv = dwe && dwrdy && !rst, wa = da, wd = dw, wb = dbe;
   wire        fv[0:1], ftr[0:1], fit[0:1]; wire [31:0] fpcw[0:1], fr1[0:1], fr2[0:1]; wire [4:0] fa1[0:1], fa2[0:1]; wire [3:0] fwm[0:1];
   assign atrap = ftr[0], aintr = fit[0], apcw = fpcw[0], bpcw = fpcw[1], ars1 = fa1[0], ars2 = fa2[0], brs1 = fa1[1], brs2 = fa2[1];
   assign ars1v = fr1[0], ars2v = fr2[0], brs1v = fr1[1], brs2v = fr2[1], awmask = fwm[0], bwmask = fwm[1];
-  robx_core #(.RESET_PC(32'd0), .IRQ_EN(IRQ_EN), .MEM_STALL(STALL), .BTB_BITS(BTB_BITS), .BTB_TAG(BTB_TAG)) c (.clk, .rst, .mem_stall(busy), .imem_en(ien),
+  robx_core #(.RESET_PC(32'd0), .IRQ_EN(IRQ_EN), .IMEM_WAIT(STALL == 1), .BTB_BITS(BTB_BITS), .BTB_TAG(BTB_TAG)) c (.clk, .rst, .imem_stall(busy), .imem_en(ien),
     .imem_addr_e(ia_e), .imem_addr_o(ia_o), .imem_rdata_e(ire), .imem_rdata_o(iro),
-    .dmem_addr(da), .dmem_re(dre), .dmem_we(dwe), .dmem_be(dbe), .dmem_wdata(dw), .dmem_rdata(dr),
+    .dmem_raddr(ra), .dmem_re(dre), .dmem_rready(drrdy), .dmem_rsoon(soon), .dmem_rdata(dr),
+    .dmem_waddr(da), .dmem_we(dwe), .dmem_be(dbe), .dmem_wdata(dw), .dmem_wready(dwrdy),
     .irq_timer(irq[0]), .irq_soft(irq[1]), .irq_ext(irq[2]),
     .retA_valid(av), .retA_pc(apc), .retA_instr(ain), .retA_rd_we(awe), .retA_rd(ard), .retA_val(aval),
     .retB_valid(bv), .retB_pc(bpc), .retB_instr(bin), .retB_rd_we(bwe), .retB_rd(brd), .retB_val(bval),
+    .sb_busy_mask(), .sb_ooo_count(), .rob_late(), .rob_occupancy(), .rob_commit_id(),
     .rvfi_valid(fv), .rvfi_order(), .rvfi_insn(), .rvfi_trap(ftr), .rvfi_halt(), .rvfi_intr(fit), .rvfi_mode(), .rvfi_ixl(),
     .rvfi_rs1_addr(fa1), .rvfi_rs2_addr(fa2), .rvfi_rs1_rdata(fr1), .rvfi_rs2_rdata(fr2), .rvfi_rd_addr(), .rvfi_rd_wdata(),
     .rvfi_pc_rdata(), .rvfi_pc_wdata(fpcw), .rvfi_mem_addr(), .rvfi_mem_rmask(), .rvfi_mem_wmask(fwm), .rvfi_mem_rdata(), .rvfi_mem_wdata());
-`ifdef FETCH_IRDR
   assign irdr = c.u_fetch.irdr;
-`else
-  assign irdr = 1'b0;
-`endif
-  wire ce = !(STALL && busy);
-  assign irq_now = !rst && ce && c.x_trap && c.x_int, irq_cause = c.x_int_cause, irq_pc = {c.xA_pc, 1'b0};
+  assign irq_now = !rst && c.s_do && c.s_int, irq_cause = c.s_icause, irq_pc = {c.s_pc, 1'b0};
   always_ff @(posedge clk) begin
-    if (ce) rmip <= irq;
+    if (c.st == 3'd1) rmip <= irq;
     if (c.take_irq) pmip <= irq;
   end
+  assign p_da = c.dspA, p_db = c.dspB, p_wea = c.dA.wr, p_web = c.dB.wr, p_cus = c.dA.cus, p_ca = c.cmA, p_cb = c.cmB, p_fl = c.flush_d, p_ser = c.s_ok;
+  assign p_f3 = c.q0.instr[14:12], p_rda = c.rdA, p_rdb = c.rdB, p_tail = c.tail, p_fin = {c.st_fin, c.w_done}, p_ftag = {c.st_fin_tag, c.w_tag};
   assign c_mstatus = {c.u_csr.mstatus[31:13], 2'b11, c.u_csr.mstatus[10:0]};   // as software reads it
   assign c_mie = c.u_csr.mie, c_mtvec = c.u_csr.mtvec, c_mscratch = c.u_csr.mscratch, c_mepc = c.u_csr.mepc;
   assign c_mcause = c.u_csr.mcause, c_mtval = c.u_csr.mtval, c_minstret = c.u_csr.minstret;

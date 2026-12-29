@@ -14,6 +14,7 @@
 #include "verilated.h"
 #include "ref.h"
 #include "gen.h"
+#include "robref.h"
 #include "core.h"            // ISA string, features, accepted differences of this core
 #include <cstdio>
 #include <deque>
@@ -25,12 +26,12 @@ struct Chk { const char *n; int csr; u32 d, r; };
 int main(int ac, char **av) {
   int s0 = ac > 1 ? atoi(av[1]) : 1, cnt = ac > 2 ? atoi(av[2]) : 20, N = ac > 3 ? atoi(av[3]) : 10000; bool vb = ac > 4;
   const char *e = getenv("RVFI"); bool rvfi = !e || atoi(e);
-  u64 tot = 0, traps = 0, irqs = 0, cyc = 0, pairs = 0; Feat F; core_features(F);
+  u64 cust = 0, tot = 0, traps = 0, irqs = 0, cyc = 0, pairs = 0; Feat F; core_features(F);
   for (int s = s0; s < s0 + cnt; s++) {
     static Ref *ref = nullptr; delete ref; ref = new Ref(core_isa(), CORE_PRIV, CORE_PMP); Ref &r = *ref; memset(r.mem, 0, MEMB); for (int i = 0; i < 32; i++) r.s()->XPR.write(i, 0);
     Gen g(s, r.mem, F); g.program(s);
     VerilatedContext cx; Vdut t{&cx}; auto &memc = t.rootp->dut__DOT__memc; for (u32 a = 0; a < MEMB; a += 4) memc[a / 4] = r.word(a);
-    std::mt19937 q(s * 7 + 1); std::deque<Store> ds; int n = 0, idle = 0, run = 0, held[3] = {0, 0, 0}, pendn = 0; bool usei = CORE_IRQ && s % 4;
+    std::mt19937 q(s * 7 + 1); std::deque<Store> ds, es; RobRef rob; int dsage = 0; u32 okn = 0; int n = 0, idle = 0, run = 0, held[3] = {0, 0, 0}, pendn = 0; bool usei = CORE_IRQ && s % 4;
     bool evalnow = false, plainstore = false, afterirq = false; u32 high = 0; std::deque<std::string> hist; char b[400];
     t.rst = 1; t.irq = 0; t.clk = 0; t.eval();
     auto lines = [](u32 v) { return (v & 1) << 7 | (v >> 1 & 1) << 3 | (v >> 2 & 1) << 11; };
@@ -44,6 +45,7 @@ int main(int ac, char **av) {
       t.clk = 1; t.eval(); t.clk = 0; if (c == 4) t.rst = 0;
       if (usei && c > 300) for (int i = 0; i < 3; i++) { if (held[i] > 0) held[i]--; else if (q() % (s % 4 == 2 ? 60 : 300) == 0) held[i] = 1 + q() % (s % 4 == 3 ? 200 : 40); t.irq = (t.irq & ~(1 << i)) | (held[i] > 0) << i; }
       t.eval(); if (c < 5) continue; cyc++;
+      rob.cycle(t);
       if (t.perr) return fail("memory protocol: access while the memory is busy, or an address on the wrong port");
       high &= t.irq;
       if (t.irdr) seen["fetch starts an instruction again without prediction (irdr), cycles"]++;
@@ -56,16 +58,24 @@ int main(int ac, char **av) {
         // an enabled interrupt whose line was high since the previous retirement
         if (CORE_IRQ && n) { u32 en = lines(high) & r.csr(0x304); bool gl = r.csr(0x300) & 8;
           if (en && gl) { if (evalnow) return fail("interrupt pending and enabled by the CSR write or MRET just executed, but the next instruction runs first");
-            if (++pendn > 1) return fail("an enabled interrupt is not taken"); seen["pair that was in the execute stage when the interrupt line rose"]++; } else pendn = 0; }
+            if (++pendn > 17) return fail("an enabled interrupt is not taken"); seen["cycles in which older instructions retired while an interrupt waited"]++; } else pendn = 0; }
         u32 lastcsr = 0, raw = 0; bool ret = true;
         for (int k = 0; k < 2 && (k ? t.bv : t.av); k++) {
           u32 dpc = k ? t.bpc : t.apc, din = k ? t.bin : t.ain, drd = k ? t.brd : t.ard, dval = k ? t.bval : t.aval; bool dtrap = k ? false : t.atrap, dwe = (k ? t.bwe : t.awe) && drd;
           u32 pc = r.pc(); raw = r.word(pc); if (hist.size() > 9) hist.pop_front(); sprintf(b, "%08x: %08x %c", pc, raw, 'A' + k); hist.push_back(b); if (vb) puts(b);
           if (dpc != pc) return fail("PC");
-          if ((raw & 3) == 3 && !dtrap && din != raw) return fail("encoding");
+          if ((raw & 3) == 3 && din != raw) return fail("encoding");
           if ((k ? false : t.aintr) != afterirq) return fail(afterirq ? "RVFI: rvfi_intr is not set for the first instruction of the handler" : "RVFI: rvfi_intr is set without an interrupt"); afterirq = false;
           if (rvfi) for (int j = 0; j < 2; j++) { u32 a = j ? (k ? t.brs2 : t.ars2) : (k ? t.brs1 : t.ars1), v = j ? (k ? t.brs2v : t.ars2v) : (k ? t.brs1v : t.ars1v);
             if (!dtrap && v != (u32)r.s()->XPR[a]) { sprintf(b, "RVFI: rs%d x%u: core %08x, Spike %08x", j + 1, a, v, (u32)r.s()->XPR[a]); return fail(b); } }
+          if ((raw & 0x7f) == 0x0b && (raw >> 12 & 7) <= 5 && (raw >> 20) == 0 && ((raw >> 15 & 31) == 0 || (raw >> 12 & 7) == 2)) {
+            u32 f3 = raw >> 12 & 7, rd = raw >> 7 & 31; if (dtrap) return fail("a reorder buffer instruction traps");
+            if (rob.ret.empty() || rob.ret.front().f3 != (int)f3) return fail("reorder buffer instruction: not seen by the reference"); u32 v = rob.ret.front().val; rob.ret.pop_front();
+            if (f3 == 2) v = v >> (r.s()->XPR[raw >> 15 & 31] & 31) & 1;
+            if (dwe != (rd != 0) || (rd && (drd != rd || dval != v))) { sprintf(b, "reorder buffer instruction %u: core we=%d x%d=%08x, reference x%u=%08x", f3, dwe, drd, dval, rd, v); return fail(b); }
+            static const char *cn[] = {"SBSNAP", "SBOOO", "SBBUSY", "SBLATE", "ROBOCC", "ROBHID"}; seen[cn[f3]]++; if (v && f3 != 5 && f3 != 1) seen[std::string(cn[f3]) + " not zero"]++;
+            if (rd) r.s()->XPR.write(rd, (s32)v); r.s()->pc = pc + 4; r.s()->minstret->bump(1); n++; tot++; cust++; okn++; run = 0; lastcsr = 0; evalnow = false; ret = true;
+            if (rvfi && (k ? t.bpcw : t.apcw) != r.pc()) return fail("RVFI: next pc"); continue; }
           bool sc = (raw & 0xF800707F) == 0x1800202F, lr = (raw & 0xF800707F) == 0x1000202F;
           if (sc && !dtrap && plainstore) { u32 a = r.s()->XPR[raw >> 15 & 31]; bool wrote = !ds.empty();
             if ((drd ? dval == 1 : !wrote) && r.p->get_mmu()->check_load_reservation(a, 4)) { ok["SC fails after another store of this hart since LR (Zalrsc: SC may fail spuriously; not a constrained loop)"]++; r.p->get_mmu()->yield_load_reservation(); } }
@@ -74,26 +84,31 @@ int main(int ac, char **av) {
           if (!ret && !dtrap) return fail("Spike traps, the core does not"); if (ret && dtrap) return fail("the core traps, Spike does not");
           if (ret && cn && ((raw >> 12 & 3) == 1 || (raw >> 15 & 31))) lastcsr = cn;
           evalnow = ret && (xret || (lastcsr >= 0x300 && lastcsr <= 0x306) || lastcsr == 0x344);
-          n++; tot++; if (!ret) { traps++; seen["cause " + std::to_string(r.csr(0x342))]++; if (++run > 300) stop = true; } else run = 0;
+          n++; tot++; okn += ret; if (!ret) { traps++; seen["cause " + std::to_string(r.csr(0x342))]++; if (++run > 300) stop = true; } else run = 0;
           unsigned rd = 0; u32 v = 0; bool we = ret && r.reg(rd, v); if (we && rd == 0) we = false;
           if (we && cn && dwe && drd == rd && dval != v) { const char *why = accept_read(cn, dval, v, t.rmip); if (why) { ok[why]++; v = dval; r.s()->XPR.write(rd, (s32)v); } }
           if (dwe != we || (we && (drd != rd || dval != v))) { sprintf(b, "register: core we=%d x%d=%08x, Spike we=%d x%u=%08x", dwe, drd, dval, we, rd, v); return fail(b); }
           if (rvfi && (k ? t.bpcw : t.apcw) != r.pc()) { sprintf(b, "RVFI: next pc: core %08x, Spike %08x", k ? t.bpcw : t.apcw, r.pc()); return fail(b); }
           std::vector<Store> st; if (ret) r.stores(st);
           if (rvfi && ((k ? t.bwmask : t.awmask) != 0) != !st.empty()) return fail("RVFI: rvfi_mem_wmask does not say whether the instruction stored");
-          for (auto &x : st) { if (ds.empty()) return fail("store missing"); Store y = ds.front(); ds.pop_front(); if (y.a != (x.a & (MEMB - 1)) || y.d != x.d || y.m != x.m) { sprintf(b, "store: core [%x]=%08x/%08x, Spike [%x]=%08x/%08x", y.a, y.d, y.m, x.a, x.d, x.m); return fail(b); } }
+          for (auto &x : st) es.push_back({x.a & (MEMB - 1), x.d, x.m});
+          while (!ds.empty() && !es.empty()) { Store y = ds.front(), x = es.front(); ds.pop_front(); es.pop_front(); if (y.a != (x.a & (MEMB - 1)) || y.d != x.d || y.m != x.m) { sprintf(b, "store: core [%x]=%08x/%08x, Spike [%x]=%08x/%08x", y.a, y.d, y.m, x.a, x.d, x.m); return fail(b); } }
           if (lr && ret) plainstore = false; else if (!st.empty() && (raw & 0x7f) != 0x2f) plainstore = true;
           if (sc && ret) seen[we && v ? "SC failed" : "SC stored"]++;
           if (k) seen[std::string("B is a ") + ((raw & 3) != 3 ? "16-bit instruction" : (raw & 0x7f) == 3 ? "load" : (raw & 0x7f) == 0x23 ? "store" : (raw & 0x7f) == 0x63 ? "branch" : (raw & 0x6f) == 0x67 || (raw & 0x7f) == 0x6f ? "jump" : (raw & 0xfe00007f) == 0x02000033 ? "multiply" : "other")]++;
         }
-        if (!ds.empty()) return fail("the core stored something that Spike does not store");
         // trap state after the instructions of this cycle: the core shows it in the next cycle
         pd = {true, lastcsr, raw, !ret, {r.csr(0x300), r.csr(0x304), r.csr(0x305), r.csr(0x340), r.csr(0x341), r.csr(0x342), r.csr(0x343)}, r.s()->minstret->read()};
         high = t.irq;
       } else if (++idle > 2000) return fail("the core stopped");
+      if ((u32)rob.retired - okn > 2) return fail("retired instructions: ROBHID and the retire port differ");
       if (t.wv) { u32 m = 0; for (int i = 0; i < 4; i++) if (t.wb >> i & 1) m |= 255u << (8 * i); ds.push_back({t.wa & (MEMB - 1) & ~3u, t.wd & m, m}); }
+      // memory is written after the instruction has retired; an atomic writes just before
+      while (!ds.empty() && !es.empty()) { Store y = ds.front(), x = es.front(); ds.pop_front(); es.pop_front(); if (y.a != x.a || y.d != x.d || y.m != x.m) { sprintf(b, "store: core [%x]=%08x/%08x, Spike [%x]=%08x/%08x", y.a, y.d, y.m, x.a, x.d, x.m); return fail(b); } }
+      if (ds.empty()) dsage = 0; else if (++dsage > 4) return fail("the core stored something that Spike does not store");
+      if (es.size() > 8) return fail("stores are missing");
       // the interrupt that the core takes now, after everything that has retired
-      if (t.irq_now) { if (pd.v) return fail("an interrupt is taken before the CSR changes of the last instruction are visible"); if (!ds.empty()) return fail("a store is on the way while an interrupt is taken");
+      if (t.irq_now) { if (pd.v) return fail("an interrupt is taken before the CSR changes of the last instruction are visible"); if (!ds.empty() || !es.empty()) return fail("a store is on the way while an interrupt is taken");
         r.s()->mip->backdoor_write_with_mask(0x888, lines(t.pmip)); u32 was = r.pc(); bool ret = r.step(); r.s()->mip->backdoor_write_with_mask(0x888, 0);
         if (ret || !(r.csr(0x342) >> 31) || r.csr(0x341) != was) return fail("the core took an interrupt that Spike does not take");
         if (t.irq_pc != was) { sprintf(b, "interrupt: return address of the core %08x, Spike %08x", t.irq_pc, was); return fail(b); }
@@ -103,9 +118,9 @@ int main(int ac, char **av) {
         pendn = 0; evalnow = false; afterirq = true; idle = 0; }
     }
     // memory at the end; the instruction in the execute stage may have stored already
-    for (u32 a = 0; a < MEMB; a += 4) if (memc[a / 4] != r.word(a)) { bool p = false; for (auto &x : ds) p |= x.a == a; if (t.wv && (t.wa & (MEMB - 1) & ~3u) == a) p = true; if (!p) { printf("DIFFERENCE seed %d: memory %05x core %08x Spike %08x\n", s, a, (u32)memc[a / 4], r.word(a)); return 1; } }
+    for (u32 a = 0; a < MEMB; a += 4) if (memc[a / 4] != r.word(a)) { bool p = false; for (auto &x : ds) p |= x.a == a; for (auto &x : es) p |= x.a == a; if (t.wv && (t.wa & (MEMB - 1) & ~3u) == a) p = true; if (!p) { printf("DIFFERENCE seed %d: memory %05x core %08x Spike %08x\n", s, a, (u32)memc[a / 4], r.word(a)); return 1; } }
   }
-  printf("OK seeds %d..%d: %lu instructions equal to Spike, %lu as second of a pair, %lu traps, %lu interrupts, %lu cycles\n", s0, s0 + cnt - 1, tot, pairs, traps, irqs, cyc);
+  printf("OK seeds %d..%d: %lu instructions equal to Spike, %lu as second of a pair, %lu traps, %lu interrupts, %lu cycles, %lu reorder buffer instructions\n", s0, s0 + cnt - 1, tot, pairs, traps, irqs, cyc, cust);
   for (auto &x : seen) printf("  %s: %lu\n", x.first.c_str(), x.second); for (auto &x : ok) printf("  accepted: %s: %lu\n", x.first.c_str(), x.second);
   return 0;
 }

@@ -45,7 +45,7 @@ module robx_core
   parameter int unsigned SQ_N      = 4,      // store queue
   parameter int unsigned LQW       = 3,      // log2 of the loads that can wait for memory
   parameter int unsigned BTB_BITS  = 9,
-  parameter int unsigned BTB_TAG   = 8
+  parameter int unsigned BTB_TAG   = 6
 )(
   input  logic              clk,
   input  logic              rst,
@@ -420,8 +420,14 @@ module robx_core
   assign oB_a = dB.use1 ? (dep1B ? waitfor(tail) : d_op[2]) : known({q1.pc, 1'b0});
   assign oB_b = dB.use2 ? (dep2B ? waitfor(tail) : d_op[3]) : known(bvalB);
 
+  // ALU function, decoded: u_add, u_sh, u_lg select the result (none: SLT, SLTU)
+  typedef struct packed { logic [2:0] op; logic alt, add, sh, lg, sub, left; } aop_t;
+  function automatic aop_t mka(input logic [2:0] op, input logic alt);
+    mka = '{op: op, alt: alt, add: op == 3'd0, sh: op[1:0] == 2'b01, lg: op[2] && op[1:0] != 2'b01,
+            sub: op[2:1] == 2'b01 || alt, left: !op[2]};
+  endfunction
   typedef struct packed {
-    logic [2:0] aop; logic alt, passb, bit0;
+    aop_t aop; logic passb, bit0;
     logic cf, br, jal, jalr, ptaken, call, ret, comp;
     logic [2:0] f3;
     logic [31:1] pc, ptgt, tgt, seq;
@@ -430,7 +436,7 @@ module robx_core
     logic [4:0] rd;
   } pay0_t;
   typedef struct packed {
-    logic [2:0] aop; logic alt, passb;
+    aop_t aop; logic passb;
     logic [2:0] f3;
     logic [4:0] rd;
   } pay1_t;
@@ -443,13 +449,13 @@ module robx_core
     logic lrs, lrd;
     lrs = (q.instr[19:15] == 5'd1) || (q.instr[19:15] == 5'd5);
     lrd = (q.instr[11:7]  == 5'd1) || (q.instr[11:7]  == 5'd5);
-    mk0 = '{aop: d.busyq ? 3'b101 : is_arith(q.instr) ? q.instr[14:12] : 3'b000, alt: d.alt, passb: d.passb, bit0: d.busyq,
+    mk0 = '{aop: mka(d.busyq ? 3'b101 : is_arith(q.instr) ? q.instr[14:12] : 3'b000, d.alt), passb: d.passb, bit0: d.busyq,
             cf: d.br || d.jal || d.jalr, br: d.br, jal: d.jal, jalr: d.jalr, ptaken: q.ptaken,
             call: (d.jal || d.jalr) && lrd, ret: d.jalr && lrs && !lrd, comp: q.comp, f3: q.instr[14:12],
             pc: q.pc, ptgt: q.ptgt, tgt: tgt[31:1], seq: seq[31:1], imm: q.instr[31:20], bidx: q.bidx, ctr: q.ctr, rd: q.instr[11:7]};
   endfunction
   function automatic pay1_t mk1(input qent_t q, input dec_t d);
-    mk1 = '{aop: is_arith(q.instr) ? q.instr[14:12] : 3'b000, alt: d.alt, passb: d.passb, f3: q.instr[14:12], rd: q.instr[11:7]};
+    mk1 = '{aop: mka(is_arith(q.instr) ? q.instr[14:12] : 3'b000, d.alt), passb: d.passb, f3: q.instr[14:12], rd: q.instr[11:7]};
   endfunction
   function automatic pay2_t mk2(input qent_t q, input dec_t d);
     mk2 = '{load: !d.store, uns: q.instr[14], mw: q.instr[13:12],
@@ -527,7 +533,8 @@ module robx_core
   wire [31:0] a0 = mux4(x0_sa, x0_a, w_val[0], w_val[1], w_val[2]);
   wire [31:0] b0 = mux4(x0_sb, x0_b, w_val[0], w_val[1], w_val[2]);
   logic [31:0] y0;
-  robx_alu u_alu0 (.op(x0_p.aop), .alt(x0_p.alt), .bit0(x0_p.bit0), .a(x0_p.passb ? 32'd0 : a0), .b(b0), .y(y0));
+  robx_alu u_alu0 (.op(x0_p.aop.op), .alt(x0_p.aop.alt), .bit0(x0_p.bit0), .u_add(x0_p.aop.add), .u_sh(x0_p.aop.sh), .u_lg(x0_p.aop.lg),
+    .sub(x0_p.aop.sub), .left(x0_p.aop.left), .a(x0_p.passb ? 32'd0 : a0), .b(b0), .y(y0));
 
   wire [31:0] jsum = a0 + {{20{x0_p.imm[11]}}, x0_p.imm};
   wire cmp_eq  = (a0 == b0);
@@ -576,7 +583,8 @@ module robx_core
   wire [31:0] a1 = mux4(x1_sa, x1_a, w_val[0], w_val[1], w_val[2]);
   wire [31:0] b1 = mux4(x1_sb, x1_b, w_val[0], w_val[1], w_val[2]);
   logic [31:0] y1;
-  robx_alu u_alu1 (.op(x1_p.aop), .alt(x1_p.alt), .bit0(1'b0), .a(x1_p.passb ? 32'd0 : a1), .b(b1), .y(y1));
+  robx_alu u_alu1 (.op(x1_p.aop.op), .alt(x1_p.aop.alt), .bit0(1'b0), .u_add(x1_p.aop.add), .u_sh(x1_p.aop.sh), .u_lg(x1_p.aop.lg),
+    .sub(x1_p.aop.sub), .left(x1_p.aop.left), .a(x1_p.passb ? 32'd0 : a1), .b(b1), .y(y1));
 
   // multiplier: partial products at the end of X, sum in the next cycle
   wire               mul_sa = (x1_p.f3[1:0] == 2'b01) || (x1_p.f3[1:0] == 2'b10);
@@ -1008,7 +1016,7 @@ module robx_core
     // seen together with the state after their `done` bits were set
     fin_v <= {st_fin, w_done}; fin_t[0] <= w_tag[0]; fin_t[1] <= w_tag[1]; fin_t[2] <= w_tag[2]; fin_t[3] <= st_fin_tag;
     for (int k = 0; k < 4; k++) begin r_fin[k] <= fin_v[k] && vld[fin_t[k]] && !clr; r_ftag[k] <= fin_t[k]; end
-    for (int k = 0; k < 4; k++) ooo_h[k] <= r_fin[k] && !clr && wt[r_ftag[k] - r_head];
+    for (int k = 0; k < 4; k++) ooo_h[k] <= r_fin[k] && !rst && wt[r_ftag[k] - r_head];
     if (rst) begin sb_ooo_count <= '0; rob_commit_id <= '0; end
     else begin
       sb_ooo_count  <= sb_ooo_count + {31'd0, ooo_h[0]} + {31'd0, ooo_h[1]} + {31'd0, ooo_h[2]} + {31'd0, ooo_h[3]};

@@ -7,7 +7,7 @@
 #include <random>
 #include <vector>
 typedef uint32_t u32; typedef int32_t s32;
-struct Feat { bool a = 1, zb = 1, zicond = 1, zcb = 1, csr = 1, u = 0, pmp = 0, vec = 0, simt = 0; unsigned skip = 0; /* bit n: illegal() does not use its case n */ std::vector<u32> rcsr, wcsr; };
+struct Feat { bool rob = 0, a = 1, zb = 1, zicond = 1, zcb = 1, csr = 1, u = 0, pmp = 0, vec = 0, simt = 0; unsigned skip = 0; /* bit n: illegal() does not use its case n */ std::vector<u32> rcsr, wcsr; };
 struct Gen {
   std::mt19937 g; uint8_t *m; u32 pc = 0; const Feat &F; bool um = false; int npmp = 8;
   Gen(u32 s, uint8_t *mm, const Feat &f) : g(s), m(mm), F(f) {}
@@ -26,7 +26,7 @@ struct Gen {
   // Encodings that do not exist in RV32IMAC_Zicsr_Zifencei: each must trap and change nothing.
   // 32-bit: wrong function fields of every major opcode; 16-bit: reserved codes, RV64 and floating-point codes.
   void illegal() { static const u32 sysb[] = {0x73, 0x00100073, 0x30200073, 0x10500073};
-    u32 sel = R(22); if (F.skip >> sel & 1) { w(0xffffffff); return; }
+    u32 sel = R(F.rob ? 23 : 22); if (F.skip >> sel & 1) { w(0xffffffff); return; }
     switch (sel) {
     case 0: { static const u32 f7s[] = {2, 3, 0x10, 0x40, 0x21, 0x7f, 0x41, 0x05}; w(f7s[R(8)] << 25 | rs() << 20 | rs() << 15 | R(8) << 12 | rd() << 7 | 0x33); break; }
     case 1: { static const u32 f3s[] = {1, 2, 3, 4, 6, 7}; w(0x20u << 25 | rs() << 20 | rs() << 15 | f3s[R(6)] << 12 | rd() << 7 | 0x33); break; }
@@ -50,6 +50,7 @@ struct Gen {
     case 19: c16(0x9001 | R(2) << 10 | (2 + R(6)) << 7 | R(32) << 2); break;               // c.srli, c.srai, shift amount 32..63
     case 20: c16(R(2) ? 0x8002 : 0x4002 | R(2) << 12 | R(32) << 2); break;                 // c.jr x0, c.lwsp to x0
     case 21: c16(0x9C01 | (2 + R(6)) << 7 | R(2) << 5 | R(8) << 2); break;                 // c.subw, c.addw
+    case 22: { u32 k = R(3), f3 = R(6); w(k == 0 ? (6 + R(2)) << 12 | rd() << 7 | 0x0b : k == 1 ? (1 + R(4095)) << 20 | f3 << 12 | rd() << 7 | 0x0b : (1 + R(31)) << 15 | (f3 == 2 ? 3 : f3) << 12 | rd() << 7 | 0x0b); break; }   // reorder buffer instructions with wrong fields
     } }
   // an instruction of the kinds that go alone or wait, for the places where an interrupt arrives
   void special() { switch (R(7)) { case 0: divide(); break; case 1: if (F.a) { static const u32 f5[] = {1, 0, 4, 12, 8, 16, 20, 24, 28, 2, 3}; u32 f = f5[R(11)]; w(f << 27 | (f == 2 ? 0 : rs()) << 20 | 8 << 15 | 2 << 12 | rd() << 7 | 0x2f); } break;
@@ -110,6 +111,7 @@ struct Gen {
     if (R(20) == 0) { illegal(); return; }
     if (R(10) == 0) { chain(); return; }
     if (R(16) == 0) { ptr(); return; }
+    if (F.rob && R(14) == 0) { u32 f3 = R(6); w((f3 == 2 ? rs() : 0) << 15 | f3 << 12 | rd() << 7 | 0x0b); return; }
     switch (R(22)) {
     case 0: case 1: case 2: { static const u32 f7s[] = {0, 0x20, 1, 1, 1}; u32 f7 = f7s[R(5)], f3 = f7 == 0x20 ? (R(2) ? 0 : 5) : R(8); w(f7 << 25 | rs() << 20 | rs() << 15 | f3 << 12 | rd() << 7 | 0x33); break; }
     case 3: { static const u32 f7s[] = {5, 5, 0x10, 0x30, 0x14, 0x24, 0x34, 7, 4, 0x20, 0x20, 0x20}; w(f7s[R(12)] << 25 | rs() << 20 | rs() << 15 | R(8) << 12 | rd() << 7 | 0x33); break; }   // Zb*, Zicond and undefined ones
