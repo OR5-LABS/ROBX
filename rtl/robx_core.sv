@@ -652,10 +652,12 @@ module robx_core
   wire         lq_full = lq_cnt[LQW], sq_full = (sq_cnt == 3'(SQ_N));
   // an access that crosses a word boundary takes a second cycle here
   wire         xing  = !m_beat2 && ((m_mw == 2'd2 && off != 2'b00) || (m_mw == 2'd1 && off == 2'b11));
-  // Can this be a device? Decided from the base register alone, in time for the wake-up of the
-  // readers. Within 4 KB of the border of a device region the answer is yes as well.
+  // Can this be a device? Decided from the base register and the sign of the offset, in time for
+  // the wake-up of the readers. A base less than 4 KB in front of a device region with a positive
+  // offset, or less than 4 KB behind one with a negative offset, counts as a device as well.
   wire [3:0]   rgn   = base[31:28];
-  wire         m_dev = IO_REGION[rgn] || (IO_REGION[rgn + 4'd1] && (&base[27:12])) || (IO_REGION[rgn - 4'd1] && !(|base[27:12]));
+  wire         m_dev = IO_REGION[rgn] || (m_imm[31] ? IO_REGION[rgn - 4'd1] && !(|base[27:12])
+                                                    : IO_REGION[rgn + 4'd1] &&  (&base[27:12]));
   logic        dev_ok;                       // the load in X is the oldest instruction, no store waits
   wire         ld_ok = !lq_full && (!m_dev || dev_ok);
   wire         m_acc = m_v && (m_ld ? (dmem_rready && ld_ok) : !sq_full);
