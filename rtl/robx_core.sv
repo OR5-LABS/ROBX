@@ -1,1664 +1,1114 @@
 // ============================================================================
-// robx_core.sv — "ROBX": a scoreboarded RV32IM
-// core with OUT-OF-ORDER execution and a REORDER BUFFER (ROB) giving
-// IN-ORDER COMMIT / PRECISE ARCHITECTURAL STATE.
+// robx_core.sv - ROBX: RV32IMAC, out-of-order core with a reorder buffer.
+// Two instructions per cycle are fetched, renamed and committed; up to three start per cycle.
 //
-// This is a DISTINCT, from-scratch pipeline — it does NOT instantiate
-// three_sipp_esr_core. It reuses only the family's stateless combinational math leaf
-// cells (three_sipp_esr_alu, three_sipp_esr_muldiv, three_sipp_esr_immgen, three_sipp_esr_regfile).
+//   F : robx_fetch. Clocked instruction memory, two words per cycle, prediction, queue.
+//   D : takes one or two instructions, renames their registers, reads the operands and puts
+//       them into the reorder buffer and into one of three queues.
+//   S : each queue (robx_rs) selects its oldest instruction whose operands are ready.
+//   X : queue 0: ALU, compare unit, jumps      queue 1: ALU, multiplier, divider
+//       queue 2: address of loads and stores, in program order
+//   W : result registers. They feed the waiting instructions, the newest-value file (nv_*)
+//       and the reorder buffer.
+//   C : up to two finished instructions leave the reorder buffer in program order and
+//       write the register file.
 //
-// -------------------------------------------------------------------- IDEAS --
-// Drawn (ideas only, original RTL) from Rocket/BOOM/Tomasulo: a scoreboard
-// decouples ISSUE from COMPLETION, and a REORDER BUFFER decouples COMPLETION
-// from COMMIT. Instructions:
-//   * ISSUE strictly IN PROGRAM ORDER (single-issue, scoreboard-gated), each
-//     allocating one ROB entry at the tail.
-//   * EXECUTE / write their result back into their ROB entry OUT OF ORDER:
-//     single-cycle ops fill their entry the same cycle they issue; a mul/div
-//     dispatched to the MDU fills its entry many cycles LATER, so a younger
-//     ALU op's entry becomes `done` BEFORE an older div's entry — genuine
-//     out-of-order completion.
-//   * COMMIT strictly IN PROGRAM ORDER from the ROB HEAD: an entry retires
-//     (writes the architectural regfile, performs its store, or takes its
-//     trap) only when it is the OLDEST in-flight instruction AND it is done.
-//     A younger op that finished early WAITS in the ROB until every older
-//     entry has committed. => precise architectural register/CSR state and
-//     PRECISE EXCEPTIONS: a trap taken by an older instruction FLUSHES all
-//     younger ROB entries, so ops that already executed do NOT commit.
+// Renaming: for each register, rat_* tells whether its newest value is still being computed
+// (and by which reorder buffer entry) or where it is: in the register file or in the
+// newest-value memory of one of the three result buses.
 //
-// The scoreboard busy[] vector is now keyed on the ROB: a register is busy
-// from the cycle its producer ISSUES until the cycle that producer COMMITS
-// (retires from the ROB head). A dependent consumer stalls in decode until the
-// producer commits its value to the architectural RF — so every RAW/WAW/WAR
-// hazard is resolved against precise, committed state.
+// Wrong prediction: fetch is corrected from a register right after the branch executed.
+// What was dispatched behind the branch is thrown away when the branch leaves the reorder
+// buffer; until then nothing new is dispatched. The first instruction of the right path
+// needs four cycles to reach D, so this wait is usually hidden.
 //
-// ------------------------------------------------------------ MICROARCH -----
-//   IF  : combinational fetch of aligned 32-bit words (RV32, no RVC here).
-//   IS  : decode + scoreboard-gated in-order issue; allocate a ROB tail entry.
-//         Single-cycle ops compute now and mark their entry done immediately.
-//         mul/div dispatch to the MDU; their entry stays not-done until the MDU
-//         signals completion, at which point the result is written into the
-//         (older) entry out of order relative to younger done entries.
-//   CM  : in-order commit from the ROB head — one retire per cycle. Register
-//         write, store, and trap all happen HERE, in program order.
+// Stores wait in a queue and write memory after they have left the reorder buffer. A load
+// compares its address with all stores in the queue and takes each byte from the youngest
+// store that has it, otherwise from memory. Loads are executed speculatively: a device
+// register whose reading has a side effect must be read with LR.W or an AMO.
 //
-// -------------------------------------------------------- SPECIALTY ISA -----
-// custom-0 opcode (0x0B) surfaces the ROB / scoreboard as real in-pipeline
-// instructions (decoded and executed IN THE DATAPATH, not as MMIO):
-//   SBSNAP  rd          (funct3=000) : rd <- 32-bit register busy bitmask
-//   SBOOO   rd          (funct3=001) : rd <- count of out-of-order COMPLETIONS
-//                                       (entries that finished ahead of an older
-//                                        still-in-flight entry)
-//   SBBUSY  rd, rs1     (funct3=010) : rd <- 1 if reg rs1[4:0] is busy else 0
-//   SBLATE  rd          (funct3=011) : rd <- LIVE count of ROB entries that have
-//                                       COMPLETED (done) but not yet committed
-//                                       while an OLDER entry is still not done
-//                                       (i.e. how many younger ops finished and
-//                                        are WAITING behind an in-flight div).
-//                                       Non-zero here is direct, program-visible
-//                                       proof of OoO completion + in-order commit.
-//   ROBOCC  rd          (funct3=100) : rd <- current ROB occupancy (entries in
-//                                       flight, head..tail)
-//   ROBHID  rd          (funct3=101) : rd <- monotonically increasing count of
-//                                       COMMITTED instructions == in-order retire
-//                                       sequence number (program-order commit id)
+// CSR and system instructions, FENCE, FENCE.I, atomics, illegal instructions and interrupts
+// go alone: they wait until the reorder buffer and the store queue are empty. Nothing else can
+// trap (misaligned loads and stores are split in two), so every trap is precise.
 // ============================================================================
 `include "three_sipp_esr_pkg.sv"
+`include "robx_pkg.sv"
 
 module robx_core
   import three_sipp_esr_pkg::*;
+  import robx_pkg::*;
 #(
   parameter logic [XLEN-1:0] RESET_PC = 32'h0000_0000,
-  parameter int unsigned     ROB_N    = 16,        // reorder buffer depth
-  // ---- Branch predictor -------------------------------------------------------
-  // BPRED=1 (default): a BTB + gshare BHT (+ RAS) lets a CONDITIONAL BRANCH whose
-  // compare operands are still BUSY (produced by an in-flight mul/div) ISSUE
-  // SPECULATIVELY down the predicted path instead of freezing the front-end.
-  // The branch is RESOLVED IN PROGRAM ORDER at the ROB head (all its producers
-  // have committed there, so its operands are architecturally final); a
-  // misprediction FLUSHES the younger ROB entries and redirects PC, so the
-  // architectural result is IDENTICAL to the non-speculative core — the
-  // predictor is a pure PERFORMANCE optimization. BPRED=0 => original behavior.
-`ifdef ROBX_BPRED_OFF
-  parameter bit              BPRED    = 1'b0,
-`else
-  parameter bit              BPRED    = 1'b1,
-`endif
-  parameter int unsigned     BHT_BITS = 8,          // 2^8 gshare 2-bit counters
-  parameter int unsigned     BTB_BITS = 6,          // 2^6 direct-mapped BTB
-  parameter int unsigned     GHR_BITS = 8           // global history register
+  parameter bit          RVC_PAIR  = 1'b1,   // 16-bit instructions can be paired
+  parameter bit          IRQ_EN    = 1'b1,   // timer, software and external interrupt
+  parameter bit          IMEM_WAIT = 1'b0,   // the input imem_stall is used
+  parameter int unsigned SQ_N      = 4,      // store queue
+  parameter int unsigned LQW       = 3,      // log2 of the loads that can wait for memory
+  parameter int unsigned BTB_BITS  = 9,
+  parameter int unsigned BTB_TAG   = 8
 )(
   input  logic              clk,
   input  logic              rst,
-
-  // Instruction memory (combinational read)
-  output logic [XLEN-1:0]   imem_addr,
-  input  logic [XLEN-1:0]   imem_rdata,
-
-  // Data memory (combinational read, synchronous write in SoC)
-  output logic [XLEN-1:0]   dmem_addr,
+  // instruction memory, clocked: data one cycle after the address. While imem_stall is high
+  // fetch stands still; the data must be there in the first cycle in which it is low again.
+  input  logic              imem_stall,
+  output logic              imem_en,       // the two addresses are read in this cycle
+  output logic [XLEN-1:0]   imem_addr_e,   // an even word (bit 2 = 0)
+  output logic [XLEN-1:0]   imem_addr_o,   // an odd word  (bit 2 = 1)
+  input  logic [XLEN-1:0]   imem_rdata_e,
+  input  logic [XLEN-1:0]   imem_rdata_o,
+  // data memory, read port. A read is accepted in a cycle with dmem_re and dmem_rready.
+  // Answers come in order; dmem_rsoon is high for one cycle for each answer, dmem_rdata has
+  // it in the cycle after. A memory that always answers in the next cycle connects
+  // dmem_rsoon = dmem_re && dmem_rready.
+  output logic [XLEN-1:0]   dmem_raddr,    // word address
   output logic              dmem_re,
+  input  logic              dmem_rready,
+  input  logic              dmem_rsoon,
+  input  logic [XLEN-1:0]   dmem_rdata,
+  // data memory, write port. A write is accepted in a cycle with dmem_we and dmem_wready;
+  // every read accepted in a later cycle must see it.
+  output logic [XLEN-1:0]   dmem_waddr,
   output logic              dmem_we,
   output logic [3:0]        dmem_be,
   output logic [XLEN-1:0]   dmem_wdata,
-  input  logic [XLEN-1:0]   dmem_rdata,
-
-  // Retire trace (for co-simulation / debug). Reflects the SINGLE instruction
-  // that COMMITS this cycle from the ROB head — strictly program order.
-  output logic              retire_valid,
-  output logic [XLEN-1:0]   retire_pc,
-  output logic [XLEN-1:0]   retire_instr,
-  output logic              retire_rd_we,
-  output logic [4:0]        retire_rd,
-  output logic [XLEN-1:0]   retire_rd_val,
-
-  // Scoreboard / ROB observability (mirrors the specialty ISA for the SoC/tb)
+  input  logic              dmem_wready,
+  input  logic              irq_timer,
+  input  logic              irq_soft,
+  input  logic              irq_ext,
+  // retired instructions, A before B
+  output logic              retA_valid, output logic [XLEN-1:0] retA_pc, retA_instr,
+  output logic              retA_rd_we, output logic [4:0] retA_rd, output logic [XLEN-1:0] retA_val,
+  output logic              retB_valid, output logic [XLEN-1:0] retB_pc, retB_instr,
+  output logic              retB_rd_we, output logic [4:0] retB_rd, output logic [XLEN-1:0] retB_val,
+  // state of the reorder buffer, as the custom instructions show it
   output logic [31:0]       sb_busy_mask,
   output logic [31:0]       sb_ooo_count,
+  output logic [31:0]       rob_late,
   output logic [31:0]       rob_occupancy,
-  output logic [31:0]       rob_commit_id,
-
-  // ==========================================================================
-  // RVFI — RISC-V Formal Interface retirement port (single channel).
-  //   Driven from the ROB HEAD at in-order COMMIT. ROBX executes OUT OF ORDER
-  //   but COMMITS strictly in program order, one instruction per cycle, so a
-  //   single monotonic RVFI channel exactly describes the architecturally
-  //   committed instruction stream (rvfi_order == program-order retire seq).
-  //   All per-instruction data an RVFI checker needs (rs1/rs2 addr+value, the
-  //   memory access, pc_wdata) is CAPTURED INTO THE ROB ENTRY AT ISSUE and
-  //   replayed here at commit, so the values match the instruction that retires.
-  // ==========================================================================
-  output logic              rvfi_valid,
-  output logic [63:0]       rvfi_order,
-  output logic [31:0]       rvfi_insn,
-  output logic              rvfi_trap,
-  output logic              rvfi_halt,
-  output logic              rvfi_intr,
-  output logic [1:0]        rvfi_mode,
-  output logic [1:0]        rvfi_ixl,
-  output logic [4:0]        rvfi_rs1_addr,
-  output logic [4:0]        rvfi_rs2_addr,
-  output logic [XLEN-1:0]   rvfi_rs1_rdata,
-  output logic [XLEN-1:0]   rvfi_rs2_rdata,
-  output logic [4:0]        rvfi_rd_addr,
-  output logic [XLEN-1:0]   rvfi_rd_wdata,
-  output logic [XLEN-1:0]   rvfi_pc_rdata,
-  output logic [XLEN-1:0]   rvfi_pc_wdata,
-  output logic [XLEN-1:0]   rvfi_mem_addr,
-  output logic [3:0]        rvfi_mem_rmask,
-  output logic [3:0]        rvfi_mem_wmask,
-  output logic [XLEN-1:0]   rvfi_mem_rdata,
-  output logic [XLEN-1:0]   rvfi_mem_wdata
+  output logic [31:0]       rob_commit_id
 `ifdef RISCV_DEBUG
   ,
-  // ==========================================================================
-  // RISC-V Debug Module interface (minimal-but-real; RISCV_DEBUG-gated so the
-  // compliance/SoC build — which does NOT define RISCV_DEBUG — is byte-for-byte
-  // unaffected). This exposes the hart-side of an (external) Debug Module:
-  //   * haltreq   : request the hart enter Debug Mode at the next instruction
-  //                 boundary (after the ROB drains — precise, in-order halt).
-  //   * resumereq : leave Debug Mode; the hart continues from dpc.
-  //   * abstract command port: while halted, READ or WRITE any GPR x1..x31.
-  //       abs_start pulses a command; abs_write selects write(1)/read(0);
-  //       abs_regno is the GPR index; abs_wdata is the write value; abs_rdata
-  //       returns the read value; abs_done pulses when the command completed.
-  // Status outputs mirror the debug CSRs the DM would read back:
-  //   dbg_halted (running/halted), dpc_o (saved PC), dcsr_o[8:6]=cause.
-  // ==========================================================================
   input  logic              haltreq,
   input  logic              resumereq,
-  input  logic              abs_start,     // pulse: execute one abstract command
-  input  logic              abs_write,     // 1=write GPR, 0=read GPR
-  input  logic [4:0]        abs_regno,     // GPR index (x1..x31; x0 ignored)
-  input  logic [XLEN-1:0]   abs_wdata,     // write data for an abstract write
-  output logic [XLEN-1:0]   abs_rdata,     // read data from an abstract read
-  output logic              abs_done,      // pulse: abstract command completed
-  output logic              dbg_halted,    // hart is in Debug Mode (halted)
-  output logic [XLEN-1:0]   dpc_o,         // Debug PC (saved on halt)
-  output logic [XLEN-1:0]   dcsr_o         // Debug CSR (cause in bits [8:6])
+  input  logic              abs_start,     // pulse: one register access while halted
+  input  logic              abs_write,
+  input  logic [4:0]        abs_regno,
+  input  logic [XLEN-1:0]   abs_wdata,
+  output logic [XLEN-1:0]   abs_rdata,
+  output logic              abs_done,
+  output logic              dbg_halted,
+  output logic [XLEN-1:0]   dpc_o,
+  output logic [XLEN-1:0]   dcsr_o         // cause in bits 8:6
+`endif
+`ifdef RISCV_FORMAL
+  ,
+  output logic              rvfi_valid    [0:1],
+  output logic [63:0]       rvfi_order    [0:1],
+  output logic [31:0]       rvfi_insn     [0:1],
+  output logic              rvfi_trap     [0:1],
+  output logic              rvfi_halt     [0:1],
+  output logic              rvfi_intr     [0:1],
+  output logic [1:0]        rvfi_mode     [0:1],
+  output logic [1:0]        rvfi_ixl      [0:1],
+  output logic [4:0]        rvfi_rs1_addr [0:1],
+  output logic [4:0]        rvfi_rs2_addr [0:1],
+  output logic [XLEN-1:0]   rvfi_rs1_rdata[0:1],
+  output logic [XLEN-1:0]   rvfi_rs2_rdata[0:1],
+  output logic [4:0]        rvfi_rd_addr  [0:1],
+  output logic [XLEN-1:0]   rvfi_rd_wdata [0:1],
+  output logic [XLEN-1:0]   rvfi_pc_rdata [0:1],
+  output logic [XLEN-1:0]   rvfi_pc_wdata [0:1],
+  output logic [XLEN-1:0]   rvfi_mem_addr [0:1],
+  output logic [3:0]        rvfi_mem_rmask[0:1],
+  output logic [3:0]        rvfi_mem_wmask[0:1],
+  output logic [XLEN-1:0]   rvfi_mem_rdata[0:1],
+  output logic [XLEN-1:0]   rvfi_mem_wdata[0:1]
 `endif
 );
-
-  localparam int unsigned RW = $clog2(ROB_N);   // ROB index width
-
-  // ==========================================================================
-  // Program counter / fetch  (RV32 + RV32C: 2-byte aligned, straddle-aware)
-  // ==========================================================================
-  //   PC may sit on any 2-byte boundary. imem is a single combinational,
-  //   word-granular read port (the SoC drops imem_addr[1:0]). We fetch the
-  //   ALIGNED word containing PC and extract the 16-bit halfword at PC:
-  //     pc[1]==0 -> word[15:0], pc[1]==1 -> word[31:16].
-  //   * compressed (hw[1:0]!=11): decompress via the shared three_sipp_esr_rvc cell,
-  //     advance PC+2.
-  //   * full 32-bit, pc[1]==0: instr = word, advance PC+4.
-  //   * full 32-bit, pc[1]==1 (STRADDLE): the low half is word[31:16] and the
-  //     high half lives in the NEXT word. We do a 2-cycle fetch: beat1 captures
-  //     the low half (strad_lo) and re-reads at PC's aligned base+4 on beat2,
-  //     assembling {next_word[15:0], strad_lo}. Advance PC+4.
-  logic [XLEN-1:0] pc, pc_next;
-  logic            strad_beat2;   // registered: on the 2nd fetch beat of a straddle
-  logic [15:0]     strad_lo;      // captured low half of a straddling 32-bit instr
-  // Straddle fetch BUFFER: once a straddling full instruction is assembled it is
-  // latched here and held STABLE until the instruction actually retires from the
-  // front-end (PC advances). This decouples the 2-cycle straddle FETCH from any
-  // multi-beat EXECUTION (e.g. an AMO's read-modify-write) that holds PC — the
-  // execution beats see a stable instruction instead of the front-end re-entering
-  // straddle-fetch and deadlocking.
-  logic            ir_valid;      // a buffered straddling instruction is presented
-  logic [31:0]     ir;            // the buffered assembled 32-bit instruction
-
-  wire [XLEN-1:0]  pc_word = {pc[XLEN-1:2], 2'b00};        // aligned word address
-  assign imem_addr = strad_beat2 ? (pc_word + 32'd4) : pc_word;
-
-  // 16-bit halfword sitting at PC (from the aligned word just read). On a
-  // straddle's 2nd beat imem_rdata is the NEXT word, so hw_at_pc there would be
-  // the FOLLOWING instruction's halfword — meaningless for the straddling insn.
-  wire [15:0] hw_at_pc = pc[1] ? imem_rdata[31:16] : imem_rdata[15:0];
-  // straddle only matters while we are still FETCHING it (not buffered, not on
-  // the 2nd beat). A full (uncompressed) insn whose low half is at pc[1]==1 needs
-  // the next word -> it STRADDLES.
-  wire        hw_is_c   = (hw_at_pc[1:0] != 2'b11);
-  wire        fetch_straddle = ~ir_valid & ~strad_beat2 & ~hw_is_c & pc[1];
-
-  // decompress the 16-bit halfword (pass-through if already 32-bit)
-  wire [31:0] rvc_expanded;
-  wire        rvc_is_c;
-  wire        rvc_illegal;
-  three_sipp_esr_rvc u_rvc (
-    .instr16(hw_at_pc), .instr32(rvc_expanded),
-    .is_compressed(rvc_is_c), .decomp_illegal(rvc_illegal)
-  );
-
-  // assembled straddling instruction on beat2: {next_word[15:0], captured low}.
-  wire [31:0] strad_asm = {imem_rdata[15:0], strad_lo};
-
-  // effective 32-bit instruction + its length, presented to the datapath:
-  //   * ir_valid  -> the buffered straddling full insn (length 4); THIS is the
-  //                  only cycle a straddling insn actually issues.
-  //   * compressed-> decompressed halfword (length 2)
-  //   * else      -> the aligned word directly (full insn, length 4)
-  // The two straddle FETCH beats (fetch_straddle beat1, strad_beat2 beat2) do NOT
-  // issue — they only assemble the instruction into ir; issue occurs when ir_valid.
-  wire        insn_is_c = ~ir_valid & ~strad_beat2 & ~fetch_straddle & hw_is_c;
-  wire [31:0] instr     = ir_valid  ? ir
-                        : insn_is_c ? rvc_expanded
-                        :             imem_rdata;   // aligned full insn (pc[1]==0)
-  // is the CURRENT instruction 2 bytes long? (drives PC+2 vs PC+4 & link value)
-  wire        cur_is_c  = insn_is_c;
-  // The front-end is not ready to issue during either straddle fetch beat.
-  wire        fetch_hold = fetch_straddle | strad_beat2;
+  localparam logic [6:0] OP_AMO = 7'b0101111, OP_CUSTOM0 = 7'b0001011;
+  localparam int unsigned LQ_N = 1 << LQW;
+  wire fce = !(IMEM_WAIT && imem_stall);     // fetch moves
+  assign imem_en = fce;
 
   // ==========================================================================
-  // Decode fields
+  // Decode of one instruction
   // ==========================================================================
-  wire [6:0] opcode = instr[6:0];
-  wire [4:0] rd     = instr[11:7];
-  wire [2:0] funct3 = instr[14:12];
-  wire [4:0] rs1    = instr[19:15];
-  wire [4:0] rs2    = instr[24:20];
-  wire [6:0] funct7 = instr[31:25];
+  typedef struct packed {
+    logic alu;                  // OP, OP-IMM
+    logic passb;                // LUI, JAL, JALR, custom: the result is operand b
+    logic lui, auipc, jal, jalr, br, load, store, mul, div;
+    logic cus, busyq;           // reorder buffer instructions; SBBUSY
+    logic ser;                  // goes alone: CSR, system, FENCE, atomics, illegal
+    logic csr, ecall, ebreak, mret, fencei, amo, ill;
+    logic use1, use2, wr, alt;
+  } dec_t;
 
-  localparam logic [6:0] OP_CUSTOM0 = 7'b0001011;   // custom-0 = 0x0B
-
-  // ---- immediates (shared leaf cell) ---------------------------------------
-  logic [XLEN-1:0] imm_i, imm_s, imm_b, imm_u, imm_j;
-  three_sipp_esr_immgen u_imm (
-    .instr(instr), .imm_i(imm_i), .imm_s(imm_s),
-    .imm_b(imm_b), .imm_u(imm_u), .imm_j(imm_j)
-  );
-
-  // ---- register file (shared leaf cell) ------------------------------------
-  // With a ROB, the architectural RF is written ONLY at in-order commit, so a
-  // consumer never reads a not-yet-committed value: busy[rs] gates its issue
-  // until the producer retires. WRITE_FIRST is irrelevant to correctness here
-  // (issue and commit are on different instructions / cycles) but we keep 0 to
-  // match the family's multi-cycle convention.
-  logic            rf_we;
-  logic [4:0]      rf_wa;
-  logic [XLEN-1:0] rf_wd;
-  // Raw COMMITTED architectural register reads (rf_rs1/rf_rs2). With ROB-based
-  // register renaming these are only the operand VALUE when the source's most
-  // recent rename has already committed; otherwise the value is FORWARDED from
-  // the producing (still-in-flight) ROB entry — see the rename/forward block.
-  logic [XLEN-1:0] rf_rs1, rf_rs2;
-  three_sipp_esr_regfile #(.WRITE_FIRST(0)) u_rf (
-    .clk(clk),
-    .ra1(rs1), .ra2(rs2), .rd1(rf_rs1), .rd2(rf_rs2),
-    .we(rf_we), .wa(rf_wa), .wd(rf_wd)
-  );
-  // Forwarded operands presented to the WHOLE datapath (ALU/branch/store/AMO/
-  // jalr/MDU/RVFI capture). Defined combinationally in the RENAME block below;
-  // declared here so the datapath (which references rs1_val/rs2_val) sees them.
-  logic [XLEN-1:0] rs1_val, rs2_val;
-
-  // ---- SHADOW register file (branch resolution read ports) -----------------
-  // A SECOND copy of the architectural RF, written by the exact same commit
-  // write (rf_we/rf_wa/rf_wd), giving two INDEPENDENT async read ports used to
-  // resolve a SPECULATIVE conditional branch when it reaches the ROB head. At
-  // the head every older producer has already committed into this shadow copy,
-  // so a read here returns the branch's architecturally-final compare operands.
-  // It never affects the primary datapath — purely a resolution read port.
-  logic [4:0]      brs_ra1, brs_ra2;
-  logic [XLEN-1:0] brs_rd1, brs_rd2;
-  three_sipp_esr_regfile #(.WRITE_FIRST(0)) u_rf_shadow (
-    .clk(clk),
-    .ra1(brs_ra1), .ra2(brs_ra2), .rd1(brs_rd1), .rd2(brs_rd2),
-    .we(rf_we), .wa(rf_wa), .wd(rf_wd)
-  );
-
-  // ==========================================================================
-  // Instruction classification
-  // ==========================================================================
-  wire is_op     = (opcode == OP_OP);
-  wire is_opimm  = (opcode == OP_OPIMM);
-  wire is_load   = (opcode == OP_LOAD);
-  wire is_store  = (opcode == OP_STORE);
-  wire is_branch = (opcode == OP_BRANCH);
-  wire is_jal    = (opcode == OP_JAL);
-  wire is_jalr   = (opcode == OP_JALR);
-  wire is_lui    = (opcode == OP_LUI);
-  wire is_auipc  = (opcode == OP_AUIPC);
-  wire is_custom = (opcode == OP_CUSTOM0);
-
-  // M-extension: OP with funct7 == 0000001
-  wire is_muldiv = is_op && (funct7 == 7'b0000001);
-
-  // ---- RV32 'A' (atomics) inline decode ------------------------------------
-  // AMO opcode 0101111, funct3=010 (word). funct5 = instr[31:27] selects the op.
-  // LR.W arms a reservation; SC.W stores rs2 iff the reservation still matches;
-  // AMO<op>.W is a read-modify-write. All three write rd. Atomics are executed
-  // as FULLY SERIALIZING instructions (issued only when the ROB is empty so the
-  // single dmem port is free of any committing store and memory is quiescent).
-  localparam logic [6:0] OP_AMO = 7'b0101111;
-  wire        is_amo     = (opcode == OP_AMO) && (funct3 == 3'b010);
-  wire [4:0]  amo_f5     = instr[31:27];
-  wire        is_lr      = is_amo && (amo_f5 == 5'b00010);   // LR.W
-  wire        is_sc      = is_amo && (amo_f5 == 5'b00011);   // SC.W
-  wire        is_amo_rmw = is_amo && !is_lr && !is_sc;       // AMO<op>.W
-
-  // does this instruction write a register?
-  wire writes_rd = (is_op | is_opimm | is_load | is_jal | is_jalr |
-                    is_lui | is_auipc | is_custom | is_amo) && (rd != 5'd0);
-
-  // does it read rs1 / rs2 as an architectural source?
-  wire uses_rs1 = is_op | is_opimm | is_load | is_store | is_branch |
-                  is_jalr | is_amo |                            // AMO/LR/SC read rs1 (addr)
-                  (is_custom && (funct3 == 3'b010)); // SBBUSY reads rs1
-  wire uses_rs2 = is_op | is_store | is_branch | (is_amo && !is_lr); // AMO/SC read rs2
-
-  // ==========================================================================
-  // SCOREBOARD (observability shadow) — per-architectural-register busy vector.
-  //   busy[r] mirrors "arch reg r has an in-flight (uncommitted) producer": set
-  //   when a writer of r ISSUES, cleared when that producer COMMITS. With the
-  //   RENAME MAP below, busy[] no longer GATES issue for correctness (renaming
-  //   removes the WAW/WAR false hazards that busy[] used to serialize on, and a
-  //   RAW consumer now FORWARDS from the producing ROB entry the moment it is
-  //   done rather than waiting for commit). busy[] survives only so the specialty
-  //   ISA (SBSNAP/SBBUSY) and the sb_busy_mask observability port keep working.
-  // ==========================================================================
-  // busy[r] is now a pure DERIVED view of the rename map (declared below): r has
-  // an in-flight (uncommitted) producer exactly when its map points into the ROB.
-  // Deriving it combinationally from rat_inrob keeps it correct under WAW (two
-  // producers of the same name in flight) with no separate flip-flop to desync.
-  // x0 is forced 0. (busy[] no longer gates issue — it is observability only.)
-  logic [31:0] busy;
-  assign sb_busy_mask = busy;
-
-  // ==========================================================================
-  // REGISTER RENAMING — ROB-based (P6/Tomasulo-style) rename map (RAT).
-  //   Removes FALSE dependencies: independent instructions that happen to reuse
-  //   the same architectural destination name (WAW) or write a name an older op
-  //   still reads (WAR) NO LONGER serialize — each writer is renamed to point at
-  //   its OWN ROB entry as the value's home, so a later writer of the same name
-  //   simply re-points the map without stalling behind the earlier one.
-  //
-  //   rat_inrob[a] : 1 => the newest value of arch reg a lives in an in-flight
-  //                  ROB entry (rat_tag[a]); 0 => it is COMMITTED (in the arch RF).
-  //   rat_tag[a]   : ROB index of that in-flight producer (valid when rat_inrob).
-  //   x0 is never renamed (always reads 0 from the RF).
-  //
-  //   OPERAND READ / FORWARDING: a source that maps into the ROB reads the
-  //   producer's result the cycle it is DONE (forwarded from rob_val), and stalls
-  //   ONLY while that producer is not-yet-done (a TRUE RAW dependency). A source
-  //   mapped to the arch RF reads rf_rs1/rf_rs2 directly.
-  //
-  //   RAT RESTORE: on a precise trap FLUSH or a branch MISPREDICT the whole ROB
-  //   younger window is discarded; committed state is precise in the arch RF and
-  //   (for a mispredict) only the resolved branch — which writes no register —
-  //   survives. So the correct rename state is "everything committed": every
-  //   rat_inrob clears to 0 (see the sequential flush/mispredict handlers).
-  // ==========================================================================
-  logic            rat_inrob [0:31];
-  logic [RW-1:0]   rat_tag   [0:31];
-
-  // Derived busy mask (see comment at busy declaration): busy[r]=rat_inrob[r].
-  integer bmi;
-  always_comb begin
-    busy = 32'd0;
-    for (bmi = 1; bmi < 32; bmi = bmi + 1) busy[bmi] = rat_inrob[bmi];
-  end
-
-  // Source-1 / source-2 rename lookups (combinational).
-  wire         s1_inrob = (rs1 != 5'd0) && rat_inrob[rs1];
-  wire         s2_inrob = (rs2 != 5'd0) && rat_inrob[rs2];
-  wire [RW-1:0] s1_tag  = rat_tag[rs1];
-  wire [RW-1:0] s2_tag  = rat_tag[rs2];
-  // producer-done? (its result is available in rob_val to forward)
-  wire         s1_prod_done = s1_inrob && rob_done[s1_tag];
-  wire         s2_prod_done = s2_inrob && rob_done[s2_tag];
-
-  // Forwarded operands: RF value when committed, else the producing ROB entry's
-  // result (only sampled when that producer is done; the stall logic guarantees
-  // an issuing instruction never consumes a not-done producer).
-  always_comb begin
-    rs1_val = s1_inrob ? rob_val[s1_tag] : rf_rs1;
-    rs2_val = s2_inrob ? rob_val[s2_tag] : rf_rs2;
-  end
-
-  // ==========================================================================
-  // BRANCH PREDICTOR — BTB + gshare BHT + RAS (fetch-stage lookup)
-  //   Mechanism mirrors three_sipp_esr_core's proven predictor. Lookup is combinational
-  //   on the current fetch PC. The prediction only matters when a CONDITIONAL
-  //   BRANCH cannot resolve at issue because its compare operands are BUSY — the
-  //   predictor then supplies a speculative next-PC so the front-end runs ahead
-  //   instead of freezing. Everything is corrected in program order at the ROB
-  //   head, so a wrong prediction only costs cycles, never correctness.
-  // ==========================================================================
-  localparam int unsigned BHT_ENTRIES = (1 << BHT_BITS);
-  localparam int unsigned BTB_ENTRIES = (1 << BTB_BITS);
-  localparam int unsigned BTB_TAGW    = XLEN - BTB_BITS - 1;   // pc[31:BTB_BITS+1]
-
-  logic [1:0]           bht [0:BHT_ENTRIES-1];   // 2-bit saturating counters
-  logic                 btb_valid [0:BTB_ENTRIES-1];
-  logic [BTB_TAGW-1:0]  btb_tag   [0:BTB_ENTRIES-1];
-  logic [XLEN-1:0]      btb_tgt   [0:BTB_ENTRIES-1];
-  logic                 btb_isjal [0:BTB_ENTRIES-1];
-  logic [GHR_BITS-1:0]  ghist;                    // global history register
-
-  // ---- fetch-stage prediction lookup ---------------------------------------
-  // Halfword-granular index (pc[1] included) — with RVC a 4-byte branch can sit
-  // at a 2-byte-aligned PC, so pc[1] must participate or a neighbouring 2-byte
-  // op aliases onto the branch's BTB entry.
-  wire [BHT_BITS-1:0] bht_rd_idx = pc[BHT_BITS:1] ^ ghist[BHT_BITS-1:0];
-  wire [BTB_BITS-1:0] btb_rd_idx = pc[BTB_BITS:1];
-  wire [BTB_TAGW-1:0] btb_rd_tag = pc[XLEN-1:BTB_BITS+1];
-  wire                btb_hit = BPRED && btb_valid[btb_rd_idx] &&
-                                (btb_tag[btb_rd_idx] == btb_rd_tag);
-  wire                bht_taken = bht[bht_rd_idx][1];   // MSB of 2-bit counter
-  wire                predict_taken  = btb_hit && (btb_isjal[btb_rd_idx] || bht_taken);
-  wire [XLEN-1:0]     predict_target = btb_tgt[btb_rd_idx];
-
-  // ==========================================================================
-  // MDU (single multi-cycle functional unit)
-  // ==========================================================================
-  logic            mdu_start;
-  logic            mdu_busy;
-  logic            mdu_done;
-  logic [XLEN-1:0] mdu_result;
-  md_op_e          mdu_op;
-  logic [RW-1:0]   mdu_tag;     // ROB slot the in-flight mul/div belongs to
-
-  three_sipp_esr_muldiv u_mdu (
-    .clk(clk), .rst(rst),
-    .start(mdu_start), .op(mdu_op), .a(rs1_val), .b(rs2_val),
-    .busy(mdu_busy), .done(mdu_done), .result(mdu_result)
-  );
-
-  // ==========================================================================
-  // REORDER BUFFER — circular queue, allocate at tail, commit at head.
-  //   done[i]     : entry i has computed its result and may commit when it is
-  //                 the head.
-  //   Each entry records everything needed to COMMIT in order: rd/value (reg
-  //   write), the store request (addr/wdata/be/is_store), the trap request,
-  //   plus PC/instr for the retire trace.
-  // ==========================================================================
-  logic            rob_valid   [0:ROB_N-1];
-  logic            rob_done    [0:ROB_N-1];
-  logic [4:0]      rob_rd      [0:ROB_N-1];
-  logic            rob_rd_we   [0:ROB_N-1];   // writes a register at commit
-  logic [XLEN-1:0] rob_val     [0:ROB_N-1];   // register write value
-  logic [XLEN-1:0] rob_pc      [0:ROB_N-1];
-  logic [31:0]     rob_instr   [0:ROB_N-1];
-  logic            rob_is_store[0:ROB_N-1];
-  logic [XLEN-1:0] rob_st_addr [0:ROB_N-1];
-  logic [XLEN-1:0] rob_st_data [0:ROB_N-1];
-  logic [3:0]      rob_st_be   [0:ROB_N-1];
-  logic            rob_st_hi   [0:ROB_N-1];   // second (base+4) beat pending?
-  logic [XLEN-1:0] rob_st_addr2[0:ROB_N-1];   // base+4 addr for crossing store
-  logic [XLEN-1:0] rob_st_data2[0:ROB_N-1];
-  logic [3:0]      rob_st_be2  [0:ROB_N-1];
-  logic            rob_is_trap [0:ROB_N-1];
-  logic            rob_is_mdu  [0:ROB_N-1];   // waiting on the MDU
-
-  // ---- SPECULATIVE conditional-branch fields (predictor) -------------------
-  // A branch that issued speculatively (its compare operands were BUSY) is
-  // recorded here and RESOLVED at the ROB head. It stays !done until resolved.
-  //   rob_is_specbr : this entry is a speculatively-issued conditional branch
-  //   rob_br_f3     : funct3 (BEQ/BNE/BLT/BGE/BLTU/BGEU) for the compare
-  //   rob_br_off    : PC-relative B-immediate (taken target = pc + off)
-  //   rob_br_pred   : predicted direction (taken?) recorded at issue
-  //   rob_br_ghist  : GHR snapshot at issue (for gshare BHT update)
-  logic            rob_is_specbr[0:ROB_N-1];
-  logic [2:0]      rob_br_f3    [0:ROB_N-1];
-  logic [XLEN-1:0] rob_br_off   [0:ROB_N-1];
-  logic            rob_br_pred  [0:ROB_N-1];
-  logic            rob_br_c     [0:ROB_N-1];   // compressed branch (length 2)
-  logic [GHR_BITS-1:0] rob_br_ghist[0:ROB_N-1];
-
-  // ---- RVFI capture fields (recorded AT ISSUE, replayed AT COMMIT) ----------
-  // Everything the RVFI checker needs beyond what commit already tracks. These
-  // are the values SEEN BY the instruction when it issued, so they describe the
-  // retiring instruction exactly (rs1/rs2 read, memory access, next PC).
-  logic [4:0]      rob_rs1a    [0:ROB_N-1];   // rs1 architectural addr (0 if unused)
-  logic [4:0]      rob_rs2a    [0:ROB_N-1];   // rs2 architectural addr (0 if unused)
-  logic [XLEN-1:0] rob_rs1v    [0:ROB_N-1];   // rs1 value read at issue
-  logic [XLEN-1:0] rob_rs2v    [0:ROB_N-1];   // rs2 value read at issue
-  logic [XLEN-1:0] rob_pcw     [0:ROB_N-1];   // next PC (pc_wdata) for this insn
-  logic [XLEN-1:0] rob_memaddr [0:ROB_N-1];   // aligned mem access addr (load/store)
-  logic [3:0]      rob_memrmask[0:ROB_N-1];   // load byte-read mask (word-relative)
-  logic [3:0]      rob_memwmask[0:ROB_N-1];   // store byte-write mask (word-relative)
-  logic [XLEN-1:0] rob_memrdata[0:ROB_N-1];   // load data word read (word-aligned)
-  logic [XLEN-1:0] rob_memwdata[0:ROB_N-1];   // store data word (word-aligned)
-  logic            rob_intr    [0:ROB_N-1];   // first insn of a trap handler
-
-  logic [RW-1:0]   rob_head, rob_tail;
-  logic [RW:0]     rob_count;                 // 0..ROB_N occupancy
-  assign rob_occupancy = {{(32-RW-1){1'b0}}, rob_count};
-
-  wire rob_full  = (rob_count == ROB_N[RW:0]);
-  wire rob_empty = (rob_count == 0);
-
-  // ==========================================================================
-  // Hazard / issue gating
-  //   RAW: stall if a source reg the instruction reads is busy (older
-  //        uncommitted producer). WAW/WAR: stall if the dest reg is busy.
-  //   Structural: no free ROB entry, or the single MDU is occupied and this is
-  //   a new mul/div.
-  // ==========================================================================
-  // TRUE RAW only: stall a source whose renamed producer is still in the ROB and
-  // NOT YET DONE. A source whose producer is done forwards (no stall); a source
-  // mapped to the committed arch RF never stalls. (Renaming has already removed
-  // the WAW/WAR false hazards the old busy[]-gated scoreboard serialized on.)
-  wire src1_hazard_raw = uses_rs1 && s1_inrob && ~rob_done[s1_tag];
-  wire src2_hazard_raw = uses_rs2 && s2_inrob && ~rob_done[s2_tag];
-
-  // ---- SPECULATIVE BRANCH gate ---------------------------------------------
-  // A CONDITIONAL BRANCH whose compare operand(s) are BUSY normally freezes the
-  // front-end until the producer commits. With the predictor we instead issue
-  // it SPECULATIVELY: it does not read its operands now (they are captured only
-  // as register INDICES and resolved from the architectural RF at the ROB head),
-  // so its source hazards are SUPPRESSED here. A branch with ready operands
-  // resolves at issue exactly as before (no speculation, zero risk).
-  wire br_operands_busy = is_branch && (src1_hazard_raw | src2_hazard_raw);
-  wire br_spec = BPRED && br_operands_busy;   // this branch issues speculatively
-
-  // suppress the branch's own source hazards when it will issue speculatively
-  wire src1_hazard = src1_hazard_raw & ~br_spec;
-  wire src2_hazard = src2_hazard_raw & ~br_spec;
-  // WAW/WAR FALSE hazard is GONE: a writer of rd is renamed to its own ROB slot,
-  // so it no longer stalls behind an older uncommitted writer of the same name.
-  wire dst_hazard  = 1'b0;
-  wire mdu_structural = is_muldiv && mdu_busy;
-  wire rob_structural = rob_full;
-
-  // MEMORY ORDERING: stores DEFER their memory write to commit, so a younger
-  // LOAD must not read memory before an OLDER uncommitted store writes it
-  // (store->load RAW through memory). We conservatively stall a load's issue
-  // while ANY store is still in flight in the ROB (uncommitted). Stores commit
-  // in program order from the head, so this is a short serialization and keeps
-  // memory strictly ordered. (inflight_stores declared below.)
-  logic [RW:0] inflight_stores;
-  wire mem_order_stall = is_load && (inflight_stores != 0);
-
-  // ATOMIC SERIALIZATION: an AMO/LR/SC touches the single dmem port for BOTH a
-  // read and a write. Loads read at issue and stores write at commit, so the
-  // port is only guaranteed free when the ROB is EMPTY (no older op in flight,
-  // nothing committing this or next cycle). We therefore hold an atomic in the
-  // front-end until the ROB drains completely, then run it as a self-contained
-  // (1- or 2-beat) RMW at issue. (rob_empty is declared above.)
-  wire amo_serial_stall = is_amo && !rob_empty;
-
-  wire issue_stall = src1_hazard | src2_hazard | dst_hazard |
-                     mdu_structural | rob_structural | mem_order_stall |
-                     amo_serial_stall;
-
-  // ==========================================================================
-  // FAST functional unit (single-cycle): ALU, branch compare, mem addr, custom
-  // ==========================================================================
-  // ---- ALU op decode -------------------------------------------------------
-  alu_op_e alu_op;
-  logic [XLEN-1:0] alu_a, alu_b, alu_y;
-
-  always_comb begin
-    alu_op = ALU_ADD;
-    if (is_op || is_opimm) begin
-      unique case (funct3)
-        3'b000: begin
-          if (is_op && funct7[5]) alu_op = ALU_SUB;
-          else                    alu_op = ALU_ADD;
-        end
-        3'b001: alu_op = ALU_SLL;
-        3'b010: alu_op = ALU_SLT;
-        3'b011: alu_op = ALU_SLTU;
-        3'b100: alu_op = ALU_XOR;
-        3'b101: begin
-          if (funct7[5]) alu_op = ALU_SRA;
-          else           alu_op = ALU_SRL;
-        end
-        3'b110: alu_op = ALU_OR;
-        3'b111: alu_op = ALU_AND;
-      endcase
-    end else if (is_lui) begin
-      alu_op = ALU_PASS_B;
-    end
-  end
-
-  // ALU operand selection
-  always_comb begin
-    alu_a = rs1_val;
-    alu_b = rs2_val;
-    if (is_opimm)      begin alu_a = rs1_val; alu_b = imm_i; end
-    else if (is_op)    begin alu_a = rs1_val; alu_b = rs2_val; end
-    else if (is_lui)   begin alu_a = 32'd0;   alu_b = imm_u; end
-    else if (is_auipc) begin alu_a = pc;      alu_b = imm_u; end
-    else if (is_load)  begin alu_a = rs1_val; alu_b = imm_i; end
-    else if (is_store) begin alu_a = rs1_val; alu_b = imm_s; end
-    else if (is_jalr)  begin alu_a = rs1_val; alu_b = imm_i; end
-  end
-
-  three_sipp_esr_alu u_alu (.op(alu_op), .a(alu_a), .b(alu_b), .y(alu_y));
-
-  // ---- MDU op decode -------------------------------------------------------
-  always_comb begin
-    unique case (funct3)
-      3'b000: mdu_op = MD_MUL;
-      3'b001: mdu_op = MD_MULH;
-      3'b010: mdu_op = MD_MULHSU;
-      3'b011: mdu_op = MD_MULHU;
-      3'b100: mdu_op = MD_DIV;
-      3'b101: mdu_op = MD_DIVU;
-      3'b110: mdu_op = MD_REM;
-      default:mdu_op = MD_REMU;
+  function automatic logic csr_exists(input logic [11:0] a);
+    casez (a)      // first match wins
+      12'h300, 12'h301, 12'h304, 12'h305, 12'h310, 12'h320,        // mstatus misa mie mtvec mstatush mcountinhibit
+      12'h340, 12'h341, 12'h342, 12'h343, 12'h344,                 // mscratch mepc mcause mtval mip
+      12'hB00, 12'hB02, 12'hB80, 12'hB82,                          // mcycle(h) minstret(h)
+      12'hC00, 12'hC02, 12'hC80, 12'hC82,                          // cycle(h) instret(h)
+      12'hF11, 12'hF12, 12'hF13, 12'hF14, 12'hF15: csr_exists = 1'b1;   // identification
+      12'b1011_?00?_????, 12'b0011_001?_????: csr_exists = (a[4:0] >= 5'd3);   // mhpmcounter(h), mhpmevent 3..31
+      default: csr_exists = 1'b0;
     endcase
-  end
+  endfunction
 
-  // ---- branch compare ------------------------------------------------------
-  logic branch_taken;
-  always_comb begin
-    branch_taken = 1'b0;
-    if (is_branch) begin
-      unique case (funct3)
-        3'b000: branch_taken = (rs1_val == rs2_val);                   // BEQ
-        3'b001: branch_taken = (rs1_val != rs2_val);                   // BNE
-        3'b100: branch_taken = ($signed(rs1_val) <  $signed(rs2_val)); // BLT
-        3'b101: branch_taken = ($signed(rs1_val) >= $signed(rs2_val)); // BGE
-        3'b110: branch_taken = (rs1_val <  rs2_val);                   // BLTU
-        3'b111: branch_taken = (rs1_val >= rs2_val);                   // BGEU
-        default: branch_taken = 1'b0;
-      endcase
-    end
-  end
 
-  // ---- memory address / access sizing --------------------------------------
-  wire [XLEN-1:0] mem_addr = alu_y;               // rs1 + imm
-  wire [1:0]      mem_off  = mem_addr[1:0];        // byte offset within word
+  // What selects data (use*, passb, alt, auipc, wr) looks at the opcode only: an instruction
+  // that turns out to be illegal traps, and nothing it selected is used.
+  function automatic dec_t dec(input logic [31:0] i);
+    logic [6:0] op; logic [2:0] f3; logic [6:0] f7; logic [4:0] f5;
+    logic o_cus, o_lui, o_auipc, o_jal, o_jalr, o_br, o_ld, o_st, o_imm, o_op, o_sys, o_fence, o_amo, f7z, f7s, known, sys_ok, amo_ok, sys0;
+    op = i[6:0]; f3 = i[14:12]; f7 = i[31:25]; f5 = i[31:27];
+    o_lui = (op == OP_LUI);      o_auipc = (op == OP_AUIPC); o_jal = (op == OP_JAL);     o_jalr = (op == OP_JALR);
+    o_br  = (op == OP_BRANCH);   o_ld = (op == OP_LOAD);     o_st = (op == OP_STORE);    o_imm = (op == OP_OPIMM);
+    o_op  = (op == OP_OP);       o_sys = (op == OP_SYSTEM);  o_fence = (op == OP_FENCE); o_amo = (op == OP_AMO);
+    o_cus = (op == OP_CUSTOM0);
+    f7z = (f7 == 7'd0); f7s = (f7 == 7'b0100000);
+    dec = '0;
+    dec.lui   = o_lui;  dec.auipc = o_auipc;  dec.jal = o_jal;
+    dec.jalr  = o_jalr && (f3 == 3'b000);
+    dec.br    = o_br && (f3[2:1] != 2'b01);
+    dec.load  = o_ld && (f3 != 3'b011) && (f3 < 3'b110);
+    dec.store = o_st && (f3 < 3'b011);
+    dec.mul   = o_op && (f7 == 7'b0000001) && !f3[2];
+    dec.div   = o_op && (f7 == 7'b0000001) &&  f3[2];
+    dec.alu   = (o_imm && ((f3[1:0] != 2'b01) || f7z || (f7s && f3[2]))) ||
+                (o_op  && (f7z || (f7s && (f3 == 3'b000 || f3 == 3'b101))));
+    // reorder buffer instructions: funct3 0 to 5, all unused fields zero
+    dec.cus   = o_cus && (f3 <= 3'd5) && (i[31:20] == 12'd0) && (i[19:15] == 5'd0 || f3 == 3'd2);
+    dec.busyq = dec.cus && (f3 == 3'd2);
+    known     = dec.cus || o_lui || o_auipc || o_jal || dec.jalr || dec.br || dec.load || dec.store || dec.mul || dec.div || dec.alu;
+    dec.ser   = !known;
+    // system and atomic instructions
+    dec.csr    = o_sys && (f3 != 3'b000);
+    sys0       = o_sys && (i[19:7] == 13'd0);          // rs1, funct3 and rd must be 0
+    dec.ecall  = sys0 && (i[31:20] == 12'h000);
+    dec.ebreak = sys0 && (i[31:20] == 12'h001);
+    dec.mret   = sys0 && (i[31:20] == 12'h302);
+    // a CSR this core does not have, or a write to a read-only one, is illegal; WFI (105) completes at once
+    sys_ok = o_sys && ((f3 == 3'b000) ? (dec.ecall || dec.ebreak || dec.mret || (sys0 && i[31:20] == 12'h105))
+                     : ((f3 != 3'b100) && csr_exists(i[31:20]) && !((f3[1:0] == 2'b01 || i[19:15] != 5'd0) && i[31:30] == 2'b11)));
+    amo_ok = o_amo && (f3 == 3'b010) &&
+             ((f5 == 5'b00010 && i[24:20] == 5'd0) ||                      // LR.W
+              (f5 == 5'b00011) || (f5 == 5'b00001) ||                      // SC, SWAP
+              (f5 == 5'b00000) || (f5 == 5'b00100) ||                      // ADD, XOR
+              (f5 == 5'b01100) || (f5 == 5'b01000) ||                      // AND, OR
+              (f5 == 5'b10000) || (f5 == 5'b10100) ||                      // MIN, MAX
+              (f5 == 5'b11000) || (f5 == 5'b11100));                       // MINU, MAXU
+    dec.amo    = amo_ok;
+    dec.fencei = o_fence && (f3 == 3'b001);
+    dec.ill    = !known && !sys_ok && !amo_ok && !(o_fence && (f3 <= 3'b001));
+    // data selection
+    dec.passb = o_lui || o_jal || o_jalr || (o_cus && f3 != 3'd2);
+    dec.use1  = (o_cus && f3 == 3'd2) || o_jalr || o_br || o_ld || o_st || o_imm || o_op || o_amo || (o_sys && !f3[2] && f3 != 3'b000);
+    dec.use2  = o_br || o_st || o_op || (o_amo && f5 != 5'b00010);
+    dec.wr    = (o_cus || o_lui || o_auipc || o_jal || o_jalr || o_ld || o_imm || o_op || o_amo || dec.csr) && (i[11:7] != 5'd0);
+    dec.alt   = f7[5] && (o_op || (o_imm && f3 == 3'b101));
+  endfunction
 
-  wire is_mem      = is_load | is_store;
-  wire mem_cross   = ((funct3[1:0] == 2'b10) && (mem_off != 2'b00)) ||
-                     ((funct3[1:0] == 2'b01) && (mem_off == 2'b11));
+  // operand b of an instruction that does not use rs2, and the ALU function, from opcode bits
+  function automatic logic is_link(input logic [31:0] i);  is_link  = i[6] && i[2]; endfunction           // JAL, JALR
+  function automatic logic is_upper(input logic [31:0] i); is_upper = i[4] && i[2]; endfunction           // LUI, AUIPC
+  function automatic logic is_arith(input logic [31:0] i); is_arith = i[4] && !i[2]; endfunction          // OP, OP-IMM
 
-  // 8-byte (dual-word) store window and byte-enable window, placed at the byte
-  // offset. Low word feeds beat0 (aligned base), high word feeds the base+4 beat.
-  wire [31:0] st_raw = (funct3[1:0]==2'b00) ? {24'b0, rs2_val[7:0]}  :
-                       (funct3[1:0]==2'b01) ? {16'b0, rs2_val[15:0]} :
-                                              rs2_val;
-  wire [63:0] st_win = {32'b0, st_raw} << {mem_off, 3'b000};
-  wire [7:0]  be_win = (((funct3[1:0]==2'b00) ? 8'h01 :
-                         (funct3[1:0]==2'b01) ? 8'h03 : 8'h0F)) << mem_off;
+
+  // pc-relative values
+  function automatic logic [31:0] imm_i(input logic [31:0] i); imm_i = {{20{i[31]}}, i[31:20]}; endfunction
+  function automatic logic [31:0] imm_s(input logic [31:0] i); imm_s = {{20{i[31]}}, i[31:25], i[11:7]}; endfunction
+  function automatic logic [31:0] imm_b(input logic [31:0] i); imm_b = {{19{i[31]}}, i[31], i[7], i[30:25], i[11:8], 1'b0}; endfunction
+  function automatic logic [31:0] imm_u(input logic [31:0] i); imm_u = {i[31:12], 12'b0}; endfunction
+  function automatic logic [31:0] imm_j(input logic [31:0] i); imm_j = {{11{i[31]}}, i[31], i[19:12], i[20], i[30:21], 1'b0}; endfunction
+
+
+  // operand in X: register or one of the three result registers
+  function automatic logic [31:0] mux4(input logic [1:0] s, input logic [31:0] op, w0, w1, w2);
+    unique case (s)
+      2'd0: mux4 = op;
+      2'd1: mux4 = w0;
+      2'd2: mux4 = w1;
+      default: mux4 = w2;
+    endcase
+  endfunction
+  function automatic logic [1:0] bsel(input opnd_t o); bsel = o.f1 ? o.bus + 2'd1 : 2'd0; endfunction
 
   // ==========================================================================
-  // ISSUE control
-  //   An instruction issues (allocates a ROB entry) when not stalled and not in
-  //   the middle of a load's 2nd memory beat. Loads read memory AT ISSUE (their
-  //   value is captured into the ROB); stores DEFER their memory write to
-  //   COMMIT (precise). Branch/jump redirect PC at issue (front-end steering).
+  // F
   // ==========================================================================
-  logic        mem_beat2;       // registered: driving 2nd LOAD beat this cycle
-  logic [31:0] ld_w0;           // captured low word from load beat1 / AMO old word
+  logic        rdr_q;
+  logic [31:1] rdr_tgt_q;
+  logic        q0v, q1v;
+  qent_t       q0, q1;
+  logic [1:0]  pop;
+  logic [31:1] f_pc;
+  logic        t_en, t_comp, t_call, t_cond, t_taken;
+  logic [31:1] t_pc, t_tgt;
+  logic [1:0]  t_type, t_ctr;
+  logic [BHTW-1:0] t_bidx;
+  logic        x_push, x_pop;
+  logic [31:1] x_link;
 
-  // ---- RV32 'A' atomic engine state ----------------------------------------
-  // Reservation register (single hart): LR arms it; SC or any plain store clears
-  // it. amo_beat2 sequences the AMO<op> read-modify-write: beat1 reads the old
-  // word (captured into ld_w0), beat2 writes op(old,rs2). LR.W and SC.W are
-  // single-beat. Atomics only run while the ROB is empty, so ld_w0/mem_beat2 are
-  // otherwise idle and safe to reuse for the AMO load word.
-  logic            resv_valid;
-  logic [XLEN-1:0] resv_addr;
-  logic            amo_beat2;    // registered: AMO<op> is on its store (2nd) beat
-  // The single dmem port cannot serve a committing store's WRITE and an issuing
-  // load's READ in the same cycle (different addresses). When a store commits,
-  // block a memory-accessing instruction from issuing this cycle (it retries
-  // next cycle). Non-memory ops may still issue freely.
-  wire  commit_mem_busy;        // a store is using the dmem port this cycle
-  // NOTE: mem_beat2 does NOT gate issue — on a crossing load's 2nd beat the SAME
-  // load re-issues (PC was held), reads base+4, assembles the value, and only
-  // THEN allocates its ROB entry (issue_is_fast excludes the beat1 stall).
-  // Debug freeze: while a halt is pending (draining) or we are halted, no new
-  // instruction may issue. 1'b0 when RISCV_DEBUG is not defined -> no effect.
+  robx_fetch #(.RESET_PC(RESET_PC), .RVC_PAIR(RVC_PAIR), .BTB_BITS(BTB_BITS), .BTB_TAG(BTB_TAG)) u_fetch (
+    .clk, .rst, .ce(fce), .imem_addr_e, .imem_addr_o, .imem_rdata_e, .imem_rdata_o,
+    .rdr(rdr_q), .rdr_tgt(rdr_tgt_q), .q0_valid(q0v), .q1_valid(q1v), .q0, .q1, .pop, .f_pc,
+    .t_en, .t_pc, .t_comp, .t_type, .t_call, .t_cond, .t_taken, .t_tgt, .t_bidx, .t_ctr,
+    .x_push, .x_pop, .x_link);
+
+  // ==========================================================================
+  // Buses, reorder buffer state
+  // ==========================================================================
+  bus_t        bus;
+  logic [2:0]  an_v;   tag_t [2:0] an_tag;
+  logic [2:0]  aq_v;   tag_t [2:0] aq_tag;
+  logic [2:0]  w_v;                          // writes a register
+  logic [2:0]  w_done;                       // finishes a reorder buffer entry
+  tag_t [2:0]  w_tag;
+  logic [4:0]  w_rd [0:2];
+  logic [2:0][31:0] w_val;
+  assign bus = '{an_v: an_v, an_tag: an_tag, aq_v: aq_v, aq_tag: aq_tag, w_v: w_v, w_tag: w_tag, w_val: w_val};
+
+  tag_t        head, tail;
+  logic [RBW:0] cnt;
+  logic [ROB_N-1:0] vld, done, mis, two;     // two: the store needs two places in the store queue
+  logic        flush_d, flush_q;             // a wrongly predicted branch leaves the reorder buffer
+  logic        mis_pend;                     // ... has executed and waits for that
+  logic        s_busy;                       // an instruction that goes alone is under way
+  logic        dbg_freeze, dbg_mode, dbg_resume_now;
+  logic [31:1] dpc;
+  logic        st_fin; tag_t st_fin_tag; logic st_fin_two;
+  logic        x0_mis;                       // the branch in X was predicted wrongly
+  logic [2:0]  sq_cnt;
+  logic [LQW:0] lq_cnt;
+
+  // ==========================================================================
+  // D : decode, rename, operands, dispatch
+  // ==========================================================================
+  logic        irq_req;
+  logic [3:0]  irq_cause;
+  wire         irq_pend = IRQ_EN && irq_req;
+  wire         blk      = rdr_q || mis_pend || flush_q || s_busy || dbg_freeze || !fce;
+
+  dec_t dA, dB;
+  assign dA     = dec(q0.instr);
+  assign dB     = dec(q1.instr);
+  wire [4:0] rdA = q0.instr[11:7], rdB = q1.instr[11:7];
+
+  // ---- register file and newest-value memories ----------------------------------
+  logic [31:0]      rat_busy;                // the newest value is still being computed
+  tag_t             rat_tag [0:31];          // ... by this entry
+  logic [1:0]       rat_loc [0:31];          // 0: register file, k: newest-value memory k-1
+  logic [4:0]  rf_ra [0:3];
+  logic [31:0] rf_rd [0:3];
+  logic        cA_v, cB_v, cA_we, cB_we;     // retired in the last cycle
+  logic [4:0]  cA_rd, cB_rd;
+  logic [31:0] cA_val, cB_val;
+  logic        cA_ser;                       // the result of an instruction that went alone
+  logic        rf_wea;
+  logic [4:0]  rf_waa;
+  logic [31:0] rf_wda;
 `ifdef RISCV_DEBUG
-  wire  dbg_issue_block = dbg_freeze_issue;
+  wire dbg_do = dbg_mode && abs_start;
+  assign rf_ra[0] = dbg_mode ? abs_regno : q0.instr[19:15];
+  assign rf_wea   = (cA_v && cA_we) || (dbg_do && abs_write && abs_regno != 5'd0);
+  assign rf_waa   = dbg_mode ? abs_regno : cA_rd;
+  assign rf_wda   = dbg_mode ? abs_wdata : cA_val;
 `else
-  wire  dbg_issue_block = 1'b0;
+  assign rf_ra[0] = q0.instr[19:15];
+  assign rf_wea   = cA_v && cA_we;
+  assign rf_waa   = cA_rd;
+  assign rf_wda   = cA_val;
 `endif
-  wire  issue_fire = ~rst & ~issue_stall & ~flush & ~br_mispredict & ~store_beat2
-                     & ~fetch_hold                       // straddle beat1: not ready
-                     & ~dbg_issue_block                  // debug halt/drain gate
-                     & ~(commit_mem_busy & is_mem);
+  assign rf_ra[1] = q0.instr[24:20];
+  assign rf_ra[2] = q1.instr[19:15];
+  assign rf_ra[3] = q1.instr[24:20];
+  robx_regfile u_rf (.clk, .ra(rf_ra), .rd(rf_rd), .wea(rf_wea), .web(cB_v && cB_we), .waa(rf_waa), .wab(cB_rd),
+                     .wda(rf_wda), .wdb(cB_val));
 
-  // a conditional branch is issuing SPECULATIVELY this cycle (operands busy).
-  wire  br_spec_fire = issue_fire & br_spec;
+  // which registers get their newest value now
+  logic [2:0][31:0] nv_hit;
+  always_comb for (int k = 0; k < 3; k++) for (int r = 0; r < 32; r++)
+    nv_hit[k][r] = w_v[k] && rat_busy[r] && (rat_tag[r] == w_tag[k]);
+  logic [31:0] nv_rd [0:2][0:3];
+  generate for (genvar k = 0; k < 3; k++) begin : g_nv
+    (* ram_style = "distributed" *) logic [31:0] m [0:31];
+    always_ff @(posedge clk) if (|nv_hit[k]) m[w_rd[k]] <= w_val[k];
+    for (genvar p = 0; p < 4; p++) begin : g_p
+      assign nv_rd[k][p] = m[rf_ra[p]];
+    end
+  end endgenerate
 
-  wire mem_load_fire  = issue_fire && is_load;
-  wire load_beat_stall = mem_load_fire && mem_cross && ~mem_beat2;
-
-  // dispatch a mul/div to the MDU this cycle (combinational start latches the
-  // current operands). Guarded by issue_fire so a stalled cycle never dispatches.
-  assign mdu_start = issue_fire && is_muldiv && ~mdu_busy;
-
-  // ---- LOAD memory access (executes at issue; 2 beats if crossing) ----------
-  // Loads never modify architectural state, so they read at issue to capture
-  // their value into the ROB entry; the rd write still commits in order.
-  wire [XLEN-1:0] ld_addr = mem_cross
-      ? ({mem_addr[XLEN-1:2], 2'b00} + (mem_beat2 ? 32'd4 : 32'd0))
-      : mem_addr;
-  // dmem read: a fresh load OR an atomic load beat (LR / AMO beat1). Atomics run
-  // only when the ROB is empty, so these never collide with mem_load_fire.
-  assign dmem_re   = mem_load_fire | amo_do_load;
-  // Stores are driven at COMMIT (see commit block below) — NOT here.
-  wire        commit_store_fire;
-  wire [XLEN-1:0] commit_store_addr;
-  wire [3:0]      commit_store_be;
-  wire [XLEN-1:0] commit_store_data;
-  // dmem write port is owned by the committing store. The single dmem port's
-  // address is muxed (store commit wins, else the load read address) in the
-  // commit section below, since a committing store and an issuing load do not
-  // share a cycle in this single-issue pipeline (the front-end holds while a
-  // crossing store commits, and an aligned store commit is one cycle).
-  // store_beat2 (declared below) selects the crossing store's base+4 beat.
-  // dmem write: a committing store OR an atomic store (SC-ok / AMO beat2). The
-  // atomic path takes priority; atomics run only with an empty ROB so no store
-  // is committing in the same cycle.
-  assign dmem_we    = commit_store_fire | amo_do_store;
-  assign dmem_be    = amo_do_store       ? 4'b1111
-                    : ~commit_store_fire ? 4'b0000
-                    : store_beat2        ? rob_st_be2[rob_head]
-                    :                      commit_store_be;
-  assign dmem_wdata = amo_do_store  ? amo_wdata
-                    : store_beat2   ? rob_st_data2[rob_head] : commit_store_data;
-
-  // ---- load result extraction (unified 2-beat shift path) ------------------
-  wire [63:0] ld_comb = mem_beat2 ? {dmem_rdata, ld_w0} : {32'b0, dmem_rdata};
-  wire [63:0] ld_sh   = ld_comb >> {mem_off, 3'b000};
-  wire [7:0]  lb_byte = ld_sh[7:0];
-  wire [15:0] lh_half = ld_sh[15:0];
-  logic [XLEN-1:0] load_val;
-  always_comb begin
-    unique case (funct3)
-      3'b000: load_val = {{24{lb_byte[7]}},  lb_byte};   // LB
-      3'b001: load_val = {{16{lh_half[15]}}, lh_half};   // LH
-      3'b010: load_val = ld_sh[31:0];                    // LW
-      3'b100: load_val = {24'd0, lb_byte};               // LBU
-      3'b101: load_val = {16'd0, lh_half};               // LHU
-      default:load_val = ld_sh[31:0];
-    endcase
+  // ---- the four register operands ------------------------------------------------------
+  wire [3:0] d_use = {dB.use2, dB.use1, dA.use2, dA.use1};
+  opnd_t d_op [0:3];                         // as if the register was used
+  always_comb for (int k = 0; k < 4; k++) begin
+    logic b; tag_t t; logic [1:0] l; logic [2:0] man, maq, mw;
+    b = rat_busy[rf_ra[k]]; t = rat_tag[rf_ra[k]]; l = rat_loc[rf_ra[k]];
+    for (int j = 0; j < 3; j++) begin
+      man[j] = b && bus.an_v[j] && (bus.an_tag[j] == t);
+      maq[j] = b && bus.aq_v[j] && (bus.aq_tag[j] == t);
+      mw[j]  = b && bus.w_v[j]  && (bus.w_tag[j]  == t);
+    end
+    d_op[k].rdy = !b || (|man) || (|maq) || (|mw);
+    d_op[k].f1  = |man;
+    d_op[k].f2  = |maq;
+    d_op[k].bus = {man[2] | maq[2], man[1] | maq[1]};
+    d_op[k].tag = t;
+    d_op[k].val = ({32{!b && l == 2'd0}} & rf_rd[k]) | ({32{!b && l == 2'd1}} & nv_rd[0][k]) |
+                  ({32{!b && l == 2'd2}} & nv_rd[1][k]) | ({32{!b && l == 2'd3}} & nv_rd[2][k]) |
+                  ({32{mw[0]}} & w_val[0]) | ({32{mw[1]}} & w_val[1]) | ({32{mw[2]}} & w_val[2]);
   end
+  function automatic opnd_t known(input logic [31:0] v);
+    known = '{rdy: 1'b1, f1: 1'b0, f2: 1'b0, bus: 2'd0, tag: '0, val: v};
+  endfunction
+  function automatic opnd_t waitfor(input tag_t t);
+    waitfor = '{rdy: 1'b0, f1: 1'b0, f2: 1'b0, bus: 2'd0, tag: t, val: 32'd0};
+  endfunction
 
-  // ==========================================================================
-  // RV32 'A' atomic engine (combinational drive; runs only when ROB is empty)
-  //   Address = rs1 word-aligned. LR.W: 1-beat load, arm reservation, rd<-word.
-  //   SC.W: if reservation matches, write rs2 (rd<-0) else fail (rd<-1); clears
-  //   the reservation. AMO<op>.W: beat1 reads old word (into ld_w0), beat2 writes
-  //   op(old,rs2); rd<-old word. Because the ROB is empty at issue, no committing
-  //   store or in-flight load owns the dmem port — the atomic drives it directly.
-  // ==========================================================================
-  // AMO/LR/SC address is rs1 EXACTLY (no immediate) — do NOT use alu_y here, as
-  // the ALU operand mux does not special-case AMO and would add rs2.
-  wire [XLEN-1:0] amo_addr_al = {rs1_val[XLEN-1:2], 2'b00};    // rs1 word-aligned
-  wire            amo_fire    = issue_fire && is_amo;
-  wire            sc_ok       = resv_valid && (resv_addr == amo_addr_al);
-
-  // AMO<op> RMW: beat1 loads (amo_fire && is_amo_rmw && !amo_beat2), beat2 stores.
-  wire amo_rmw_b1 = amo_fire && is_amo_rmw && ~amo_beat2;      // load  beat
-  wire amo_rmw_b2 = amo_fire && is_amo_rmw &&  amo_beat2;      // store beat
-
-  // old memory word for the RMW: beat1 reads combinationally (dmem_rdata); beat2
-  // uses the captured ld_w0. LR reads dmem_rdata directly.
-  wire [XLEN-1:0] amo_old = amo_beat2 ? ld_w0 : dmem_rdata;
-  logic [XLEN-1:0] amo_res;   // op(old, rs2) written back on the store beat
-  always_comb unique case (amo_f5)
-    5'b00001: amo_res = rs2_val;                                              // SWAP
-    5'b00000: amo_res = amo_old + rs2_val;                                    // ADD
-    5'b00100: amo_res = amo_old ^ rs2_val;                                    // XOR
-    5'b01100: amo_res = amo_old & rs2_val;                                    // AND
-    5'b01000: amo_res = amo_old | rs2_val;                                    // OR
-    5'b10000: amo_res = ($signed(amo_old) < $signed(rs2_val)) ? amo_old : rs2_val; // MIN
-    5'b10100: amo_res = ($signed(amo_old) > $signed(rs2_val)) ? amo_old : rs2_val; // MAX
-    5'b11000: amo_res = (amo_old < rs2_val) ? amo_old : rs2_val;              // MINU
-    5'b11100: amo_res = (amo_old > rs2_val) ? amo_old : rs2_val;              // MAXU
-    default:  amo_res = rs2_val;
+  // ---- immediate values, reorder buffer state for the custom instructions ---------------------
+  wire [31:0] pcimmA = {q0.pc, 1'b0} + (q0.instr[3] ? imm_j(q0.instr) : imm_b(q0.instr));
+  wire [31:0] pcimmB = {q1.pc, 1'b0} + (q1.instr[3] ? imm_j(q1.instr) : imm_b(q1.instr));
+  wire [31:0] seqA   = {q0.pc, 1'b0} + (q0.comp ? 32'd2 : 32'd4);
+  wire [31:0] seqB   = {q1.pc, 1'b0} + (q1.comp ? 32'd2 : 32'd4);
+  logic [31:0] cus_val;
+  always_comb unique case (q0.instr[14:12])
+    3'd0:    cus_val = rat_busy;
+    3'd1:    cus_val = sb_ooo_count;
+    3'd3:    cus_val = rob_late;
+    3'd4:    cus_val = rob_occupancy;
+    default: cus_val = rob_commit_id;
   endcase
+  wire is_cusA = (q0.instr[6:2] == 5'b00010);
+  wire [31:0] bvalA  = is_cusA ? cus_val : is_link(q0.instr) ? seqA : is_upper(q0.instr) ? imm_u(q0.instr) : imm_i(q0.instr);
+  wire [31:0] bvalB  = is_link(q1.instr) ? seqB : is_upper(q1.instr) ? imm_u(q1.instr) : imm_i(q1.instr);
 
-  // dmem port drive for atomics (combinational): LR + AMO-beat1 read; SC(ok) +
-  // AMO-beat2 write. Full-word accesses (be=1111).
-  wire            amo_do_load  = amo_fire && (is_lr || amo_rmw_b1);
-  wire            amo_do_store = amo_fire && ((is_sc && sc_ok) || amo_rmw_b2);
-  wire [XLEN-1:0] amo_wdata    = is_sc ? rs2_val : amo_res;    // SC stores rs2
+  // ---- which instructions are taken, and into which queue ------------------------------------------
+  logic [2:0]  rs_room1, rs_room2;
+  logic [2:0]  rs_cnt [0:2];
+  wire cfA   = dA.br || dA.jal || dA.jalr;
+  wire cfB   = dB.br || dB.jal || dB.jalr;
+  wire memA  = dA.load || dA.store;
+  wire memB  = dB.load || dB.store;
+  wire phA   = q0.ptaken && !cfA;            // predicted as a jump, but it is none: fetch is corrected from here
+  wire phB   = q1.ptaken && !cfB;
+  // ALU instructions go where fewer wait
+  wire less1 = (rs_cnt[1] < rs_cnt[0]);
+  wire to0A  = cfA || dA.cus;
+  wire to1A  = dA.mul || dA.div;
+  wire [1:0] qA = memA ? 2'd2 : (to1A || (!to0A && less1)) ? 2'd1 : 2'd0;
+  wire to0B  = cfB;
+  wire to1B  = dB.mul || dB.div;
+  wire alt1  = (qA == 2'd0) ? 1'b1 : (qA == 2'd1) ? 1'b0 : less1;
+  wire [1:0] qB = memB ? 2'd2 : (to1B || (!to0B && alt1)) ? 2'd1 : 2'd0;
+  wire rob1  = (cnt != (RBW+1)'(ROB_N));
+  wire rob2  = (cnt <= (RBW+1)'(ROB_N - 2));
+  wire all_idle = (cnt == '0) && (sq_cnt == '0) && (lq_cnt == '0);     // also no killed load on the way
+  wire go    = q0v && !blk && !irq_pend;
+  wire dspA  = go && !dA.ser && rob1 && rs_room1[qA];
+  wire dspB  = dspA && q1v && !phA && !phB && !dB.ser && !dB.cus && rob2 && ((qB == qA) ? rs_room2[qB] : rs_room1[qB]);
+  wire serA  = go && dA.ser && all_idle;
+  wire take_irq = irq_pend && q0v && !blk && all_idle;
+  assign pop = {dspB, (dspA || serA) && !dspB};
 
-  // AMO<op> beat1 must hold the front-end one cycle so beat2 can write. LR/SC and
-  // the AMO store beat complete in a single issuing cycle.
-  wire amo_beat_stall = amo_rmw_b1;
+  // ---- operands and payloads ----------------------------------------------------------------------
+  opnd_t oA_a, oA_b, oB_a, oB_b;
+  wire dep1B = dA.wr && (rf_ra[2] == rdA), dep2B = dA.wr && (rf_ra[3] == rdA);
+  assign oA_a = dA.use1 && !dA.busyq ? d_op[0] : known(dA.busyq ? rat_busy : {q0.pc, 1'b0});
+  assign oA_b = dA.use2 ? d_op[1] : dA.busyq ? d_op[0] : known(bvalA);
+  assign oB_a = dB.use1 ? (dep1B ? waitfor(tail) : d_op[2]) : known({q1.pc, 1'b0});
+  assign oB_b = dB.use2 ? (dep2B ? waitfor(tail) : d_op[3]) : known(bvalB);
 
-  // architectural rd result of the atomic: LR/AMO<op> -> old word; SC -> 0/1.
-  wire [XLEN-1:0] amo_rd_val = is_sc ? (sc_ok ? 32'd0 : 32'd1)
-                             : is_lr ? dmem_rdata
-                             :         ld_w0;   // AMO<op>: old word captured beat1
-
-  // ==========================================================================
-  // OoO observability counters (see specialty ISA)
-  // ==========================================================================
-  logic [31:0] ooo_count_r;      // # of out-of-order COMPLETIONS observed
-  assign sb_ooo_count = ooo_count_r;
-  logic [31:0] commit_id_r;      // program-order commit sequence number
-  assign rob_commit_id = commit_id_r;
-
-  // RVFI monotonic retire-order counter: increments by exactly 1 on every RVFI
-  // retirement (== every retire_now, trap retires included). Program order.
-  logic [63:0] rvfi_order_r;
-
-  // LIVE "waiting behind an in-flight older op" count: number of ROB entries
-  // that are done but NOT yet committed while some OLDER entry is still not
-  // done. Computed combinationally over the ROB.
-  logic [31:0] late_waiters;
-  integer li; logic seen_notdone;
+  typedef struct packed {
+    logic [2:0] aop; logic alt, passb, bit0;
+    logic cf, br, jal, jalr, ptaken, call, ret, comp;
+    logic [2:0] f3;
+    logic [31:1] pc, ptgt, tgt, seq;
+    logic [11:0] imm;
+    logic [BHTW-1:0] bidx; logic [1:0] ctr;
+    logic [4:0] rd;
+  } pay0_t;
+  typedef struct packed {
+    logic [2:0] aop; logic alt, passb;
+    logic [2:0] f3;
+    logic [4:0] rd;
+  } pay1_t;
+  typedef struct packed {
+    logic load, uns; logic [1:0] mw;
+    logic [11:0] imm;
+    logic [4:0] rd;
+  } pay2_t;
+  function automatic pay0_t mk0(input qent_t q, input dec_t d, input logic [31:0] tgt, seq);
+    logic lrs, lrd;
+    lrs = (q.instr[19:15] == 5'd1) || (q.instr[19:15] == 5'd5);
+    lrd = (q.instr[11:7]  == 5'd1) || (q.instr[11:7]  == 5'd5);
+    mk0 = '{aop: d.busyq ? 3'b101 : is_arith(q.instr) ? q.instr[14:12] : 3'b000, alt: d.alt, passb: d.passb, bit0: d.busyq,
+            cf: d.br || d.jal || d.jalr, br: d.br, jal: d.jal, jalr: d.jalr, ptaken: q.ptaken,
+            call: (d.jal || d.jalr) && lrd, ret: d.jalr && lrs && !lrd, comp: q.comp, f3: q.instr[14:12],
+            pc: q.pc, ptgt: q.ptgt, tgt: tgt[31:1], seq: seq[31:1], imm: q.instr[31:20], bidx: q.bidx, ctr: q.ctr, rd: q.instr[11:7]};
+  endfunction
+  function automatic pay1_t mk1(input qent_t q, input dec_t d);
+    mk1 = '{aop: is_arith(q.instr) ? q.instr[14:12] : 3'b000, alt: d.alt, passb: d.passb, f3: q.instr[14:12], rd: q.instr[11:7]};
+  endfunction
+  function automatic pay2_t mk2(input qent_t q, input dec_t d);
+    mk2 = '{load: !d.store, uns: q.instr[14], mw: q.instr[13:12],
+            imm: d.store ? {q.instr[31:25], q.instr[11:7]} : d.amo ? 12'd0 : q.instr[31:20], rd: q.instr[11:7]};
+  endfunction
+  tag_t  in_tag [0:1];
+  logic  in_we  [0:1];
+  opnd_t in_a   [0:1];
+  opnd_t in_b   [0:1];
+  pay0_t in_p0  [0:1];
+  pay1_t in_p1  [0:1];
+  pay2_t in_p2  [0:1];
+  opnd_t in_m   [0:1];                       // store data; a load does not wait for it
+  logic  ord0   [0:1];
+  logic  ord1   [0:1];
+  logic  ordm   [0:1];
+  logic [1:0] kind0 [0:1];
+  logic [1:0] kind1 [0:1];
+  logic [2:0][1:0] in_v;
+  // the read of an atomic goes through the load queue like a load, without a destination
+  wire amo_ld = serA && dA.amo && (q0.instr[31:27] != 5'b00011);
   always_comb begin
-    late_waiters = 32'd0;
-    seen_notdone = 1'b0;
-    for (li = 0; li < ROB_N; li = li + 1) begin
-      // walk from head to tail in program order
-      logic [RW-1:0] idx; logic in_range;
-      idx = rob_head + li[RW-1:0];
-      // entry is occupied if within [head, head+count)
-      in_range = (li[RW:0] < rob_count);
-      if (in_range) begin
-        if (!rob_done[idx]) seen_notdone = 1'b1;
-        else if (seen_notdone) late_waiters = late_waiters + 32'd1;
-      end
-    end
+    in_tag[0] = tail;       in_tag[1] = tail + tag_t'(1);
+    in_we[0]  = dA.wr && !dA.ser; in_we[1] = dB.wr;
+    in_a[0] = oA_a; in_a[1] = oB_a; in_b[0] = oA_b; in_b[1] = oB_b;
+    in_m[0] = dA.store ? oA_b : known(32'd0); in_m[1] = dB.store ? oB_b : known(32'd0);
+    in_p0[0] = mk0(q0, dA, pcimmA, seqA); in_p0[1] = mk0(q1, dB, pcimmB, seqB);
+    in_p1[0] = mk1(q0, dA); in_p1[1] = mk1(q1, dB);
+    in_p2[0] = mk2(q0, dA); in_p2[1] = mk2(q1, dB);
+    ord0[0] = cfA; ord0[1] = cfB; ord1[0] = 1'b0; ord1[1] = 1'b0; ordm[0] = 1'b1; ordm[1] = 1'b1;
+    kind0[0] = 2'd0; kind0[1] = 2'd0;
+    kind1[0] = {dA.div, dA.mul}; kind1[1] = {dB.div, dB.mul};      // 0 ALU, 1 multiply, 2 divide
+    for (int k = 0; k < 3; k++) in_v[k] = {dspB && qB == 2'(k), dspA && qA == 2'(k)};
+    in_v[2][0] = (dspA && qA == 2'd2) || amo_ld;
   end
 
-  // ---- custom-0 specialty results ------------------------------------------
-  logic [XLEN-1:0] custom_val;
-  always_comb begin
-    unique case (funct3)
-      3'b000:  custom_val = busy;                          // SBSNAP
-      3'b001:  custom_val = ooo_count_r;                   // SBOOO
-      3'b010:  custom_val = {31'd0, busy[rs1_val[4:0]]};   // SBBUSY
-      3'b011:  custom_val = late_waiters;                  // SBLATE (live)
-      3'b100:  custom_val = rob_occupancy;                 // ROBOCC
-      3'b101:  custom_val = commit_id_r;                   // ROBHID
-      default: custom_val = 32'd0;
-    endcase
-  end
+  // ==========================================================================
+  // S : queues
+  // ==========================================================================
+  wire        clr = rst || flush_q;
+  logic [2:0] sel_v, sel_we;
+  tag_t       sel_tag [0:2];
+  opnd_t      sel_a [0:2];
+  opnd_t      sel_b [0:2];
+  pay0_t      sel_p0; pay1_t sel_p1; pay2_t sel_p2;
+  logic [1:0] sel_k1;
+  logic       m_hold, div_act, div_inj, x1_mul;
+  robx_rs #(.PW($bits(pay0_t))) u_q0 (.clk, .clr, .bus, .in_v(in_v[0]), .in_tag, .in_we, .in_ord(ord0), .in_kind(kind0), .in_a, .in_b, .in_pay(in_p0),
+    .room1(rs_room1[0]), .room2(rs_room2[0]), .cnt(rs_cnt[0]), .kind_ok(4'b1111), .sel_v(sel_v[0]), .sel_tag(sel_tag[0]), .sel_we(sel_we[0]),
+    .sel_kind(), .sel_a(sel_a[0]), .sel_b(sel_b[0]), .sel_pay(sel_p0));
+  // The result register of queue 1 takes an ALU result, a product or a quotient. A product comes
+  // one cycle later than an ALU result: behind a multiply no ALU instruction starts.
+  robx_rs #(.PW($bits(pay1_t))) u_q1 (.clk, .clr, .bus, .in_v(in_v[1]), .in_tag, .in_we, .in_ord(ord1), .in_kind(kind1), .in_a, .in_b, .in_pay(in_p1),
+    .room1(rs_room1[1]), .room2(rs_room2[1]), .cnt(rs_cnt[1]), .kind_ok({1'b0, !div_act, 1'b1, !x1_mul && !div_inj}),
+    .sel_v(sel_v[1]), .sel_tag(sel_tag[1]), .sel_we(sel_we[1]),
+    .sel_kind(sel_k1), .sel_a(sel_a[1]), .sel_b(sel_b[1]), .sel_pay(sel_p1));
+  robx_rs #(.PW($bits(pay2_t))) u_q2 (.clk, .clr, .bus, .in_v(in_v[2]), .in_tag, .in_we, .in_ord(ordm), .in_kind(kind0), .in_a, .in_b(in_m), .in_pay(in_p2),
+    .room1(rs_room1[2]), .room2(rs_room2[2]), .cnt(rs_cnt[2]), .kind_ok({4{!m_hold}}), .sel_v(sel_v[2]), .sel_tag(sel_tag[2]), .sel_we(sel_we[2]),
+    .sel_kind(), .sel_a(sel_a[2]), .sel_b(sel_b[2]), .sel_pay(sel_p2));
 
   // ==========================================================================
-  // Value produced AT ISSUE for a single-cycle (fast) op.
+  // X, queue 0 : ALU and control transfers
   // ==========================================================================
-  logic [XLEN-1:0] issue_val;
-  always_comb begin
-    if      (is_amo)            issue_val = amo_rd_val; // LR/SC/AMO<op> rd result
-    else if (is_load)           issue_val = load_val;
-    else if (is_jal || is_jalr) issue_val = pc + pc_incr; // link = next seq PC (2 or 4)
-    else if (is_custom)         issue_val = custom_val;
-    else                        issue_val = alu_y; // op/opimm/lui/auipc
-  end
-
-  // ==========================================================================
-  // RVFI capture (computed AT ISSUE for the entry being allocated).
-  //   pc_wdata = the ARCHITECTURAL next PC of THIS instruction (branch/jump
-  //   target when taken, else sequential pc+incr). It ignores front-end hold /
-  //   trap redirect artifacts, so pc_wdata[n] == pc_rdata[n+1] holds across the
-  //   committed stream (except across a precise trap, which the checker exempts).
-  // ==========================================================================
-  logic [XLEN-1:0] issue_pc_wdata;
-  always_comb begin
-    issue_pc_wdata = pc_plus4;                              // sequential default
-    if      (is_branch && branch_taken) issue_pc_wdata = br_target;
-    else if (is_jal)                    issue_pc_wdata = jal_target;
-    else if (is_jalr)                   issue_pc_wdata = jalr_target;
-  end
-
-  // Word-relative load/store byte masks for the issuing instruction (the low,
-  // beat0 word — matches the family's single-word RVFI mem convention). Derived
-  // from the same be_win used by the store datapath.
-  wire [3:0] issue_wmask = is_store ? be_win[3:0] : 4'd0;
-  wire [3:0] issue_rmask = is_load  ? (((funct3[1:0]==2'b00) ? 4'h1 :
-                                        (funct3[1:0]==2'b01) ? 4'h3 : 4'hF)
-                                       << mem_off) : 4'd0;
-  // aligned word address of the memory access (load or store).
-  wire [XLEN-1:0] issue_memaddr = {mem_addr[XLEN-1:2], 2'b00};
-  // load: the beat0 (low, aligned base) word read. For a crossing load the ROB
-  // entry is allocated on beat2, where the low word is in ld_w0 and dmem_rdata
-  // is the high word — so report ld_w0 there; otherwise the current dmem_rdata.
-  // store: the beat0 write word.
-  wire [XLEN-1:0] issue_memrdata = is_load  ? (mem_beat2 ? ld_w0 : dmem_rdata) : 32'd0;
-  wire [XLEN-1:0] issue_memwdata = is_store ? st_win[31:0] : 32'd0;
-
-  // is this a single-cycle op that is DONE at issue (fills its ROB entry now)?
-  // An AMO<op> beat1 (amo_beat_stall) is NOT done — it completes on beat2. LR,
-  // SC and the AMO store beat all complete in their issuing cycle.
-  wire issue_is_fast = issue_fire && ~is_muldiv & ~load_beat_stall & ~amo_beat_stall;
-  // an issuing load that is NOT crossing (or on its 2nd beat) completes now;
-  // a crossing load stalls beat1 (handled by load_beat_stall) and completes on
-  // beat2 — issue_is_fast already excludes load_beat_stall.
-
-  // ==========================================================================
-  // MDU completion → write the (older) ROB entry out of order
-  // ==========================================================================
-  wire mdu_fresh_done = mdu_done;
-
-  // ==========================================================================
-  // COMMIT — in-order, from the ROB head. One retire per cycle.
-  // ==========================================================================
-  wire       head_valid = rob_valid[rob_head];
-  wire       head_done  = head_valid && rob_done[rob_head];
-  wire       do_commit  = head_done & ~rst;
-
-  wire [4:0]      head_rd    = rob_rd     [rob_head];
-  wire            head_rd_we = rob_rd_we  [rob_head];
-  wire [XLEN-1:0] head_val   = rob_val    [rob_head];
-  wire            head_store = rob_is_store[rob_head];
-  wire            head_trap  = rob_is_trap [rob_head];
-  wire [XLEN-1:0] head_pc    = rob_pc     [rob_head];
-  wire [31:0]     head_instr = rob_instr  [rob_head];
-
-  // ==========================================================================
-  // SPECULATIVE BRANCH RESOLUTION at the ROB head
-  //   A speculatively-issued conditional branch sits at the head with done=0.
-  //   Every OLDER instruction has already committed, so its compare operands are
-  //   architecturally final in the SHADOW register file. We read them, compute
-  //   the ACTUAL direction/target, compare against the prediction, and:
-  //     * correct  -> mark the entry DONE this cycle so it retires next cycle;
-  //     * wrong    -> raise br_mispredict: FLUSH every YOUNGER entry, redirect PC
-  //                   to the correct next-PC, and repair the predictor.
-  //   Either way the architectural outcome is identical to the non-speculative
-  //   core — the branch's effect on PC is applied precisely, in program order.
-  // ==========================================================================
-  wire            head_specbr = rob_valid[rob_head] & rob_is_specbr[rob_head]
-                                & ~rob_done[rob_head];
-  // shadow-RF read ports resolve the head branch's operands (0 when idle).
-  // While halted, port 1 is repurposed for abstract GPR READs (no spec branch
-  // can be resolving with an empty ROB, so there is no conflict).
-`ifdef RISCV_DEBUG
-  wire            dbg_gpr_re = debug_mode & abs_start & ~abs_write;
-  assign brs_ra1 = head_specbr ? rob_rs1a[rob_head]
-                 : dbg_gpr_re  ? abs_regno : 5'd0;
-`else
-  assign brs_ra1 = head_specbr ? rob_rs1a[rob_head] : 5'd0;
-`endif
-  assign brs_ra2 = head_specbr ? rob_rs2a[rob_head] : 5'd0;
-  wire [2:0]      hb_f3 = rob_br_f3[rob_head];
-  logic           hb_taken;
-  always_comb begin
-    unique case (hb_f3)
-      3'b000: hb_taken = (brs_rd1 == brs_rd2);                     // BEQ
-      3'b001: hb_taken = (brs_rd1 != brs_rd2);                     // BNE
-      3'b100: hb_taken = ($signed(brs_rd1) <  $signed(brs_rd2));   // BLT
-      3'b101: hb_taken = ($signed(brs_rd1) >= $signed(brs_rd2));   // BGE
-      3'b110: hb_taken = (brs_rd1 <  brs_rd2);                     // BLTU
-      3'b111: hb_taken = (brs_rd1 >= brs_rd2);                     // BGEU
-      default:hb_taken = 1'b0;
-    endcase
-  end
-  wire [XLEN-1:0] hb_taken_tgt = rob_pc[rob_head] + rob_br_off[rob_head];
-  wire [XLEN-1:0] hb_seq_pc    = rob_pc[rob_head] + (rob_br_c[rob_head] ? 32'd2 : 32'd4);
-  // the architecturally-correct next PC of the branch
-  wire [XLEN-1:0] hb_actual_pc = hb_taken ? hb_taken_tgt : hb_seq_pc;
-  // predicted next PC recorded at issue (what the front-end actually fetched)
-  wire [XLEN-1:0] hb_pred_pc   = rob_br_pred[rob_head] ? hb_taken_tgt : hb_seq_pc;
-  // resolve this cycle (head is an unresolved spec branch, not in reset)
-  wire            hb_resolve   = head_specbr & ~rst & ~flush;
-  wire            hb_correct   = (hb_taken == rob_br_pred[rob_head]);
-  // MISPREDICT: the head spec branch resolved the wrong way -> redirect+flush.
-  wire            br_mispredict     = hb_resolve & ~hb_correct;
-  wire [XLEN-1:0] br_redirect_target = hb_actual_pc;
-
-  // store commit drives the dmem write port (precise: only when the store is
-  // the oldest in-flight instruction and it is done).
-  assign commit_store_fire = do_commit & head_store & ~head_trap;
-  assign commit_store_addr = rob_st_addr[rob_head];
-  assign commit_store_be   = rob_st_be  [rob_head];
-  assign commit_store_data = rob_st_data[rob_head];
-  // Note: crossing stores commit their 2nd beat via a dedicated commit-hold
-  // (rob_st_hi) — see the sequential block; for a crossing store we hold the
-  // head one extra cycle to write base+4.
-
-  // register write at commit
-  always_comb begin
-    rf_we = 1'b0; rf_wa = 5'd0; rf_wd = 32'd0;
-    if (do_commit && head_rd_we && (head_rd != 5'd0) && ~head_trap) begin
-      rf_we = 1'b1; rf_wa = head_rd; rf_wd = head_val;
-    end
-`ifdef RISCV_DEBUG
-    // Abstract GPR WRITE (halted): commit is idle while halted, so we borrow the
-    // architectural write port. Writes BOTH primary and shadow RF (shared port).
-    else if (dbg_gpr_we) begin
-      rf_we = 1'b1; rf_wa = abs_regno; rf_wd = abs_wdata;
-    end
-`endif
-  end
-
-  // For a crossing store we need the base+4 address on the write port during the
-  // 2nd commit beat; multiplex the store address here.
-  logic store_beat2;   // registered: committing head store's 2nd beat
-  assign commit_mem_busy = commit_store_fire | store_beat2;
-  assign dmem_addr = amo_fire    ? amo_addr_al          // atomic read/write beat
-                   : store_beat2 ? rob_st_addr2[rob_head]
-                   : commit_store_fire ? commit_store_addr
-                   : ld_addr;
-
-  // ==========================================================================
-  // Trap / precise-exception support (for the directed test).
-  //   An instruction can carry a trap request in its ROB entry. When it reaches
-  //   the head, we take the trap AT COMMIT (precise), latch mcause/mepc-like
-  //   observability regs, FLUSH the whole ROB (younger entries never commit),
-  //   and redirect the front-end to a trap vector.
-  //   ILLEGAL-instruction detection: a custom-0 funct3 we don't implement, or a
-  //   configurable "trap opcode" via SYSTEM ecall/ebreak. To stay 100% within
-  //   the RV32IM compliance envelope (which never exercises these), traps are
-  //   only ever raised by:
-  //     * ECALL / EBREAK (opcode SYSTEM, funct3=000)  -> synchronous trap
-  //   Compliance tests DO use ecall as their pass/fail syscall, but this core's
-  //   compliance harness terminates via a tohost store BEFORE any ecall retires
-  //   in normal flow; to be safe we make ECALL a precise trap that jumps to
-  //   TRAP_VEC and is fully flush-precise, matching real behavior. Compliance is
-  //   re-verified to remain 50/50 with this in place.
-  // ==========================================================================
-  localparam logic [6:0] OP_SYSTEM_L = 7'b1110011;
-  wire is_system = (opcode == OP_SYSTEM_L);
-  wire is_ecall  = is_system && (funct3 == 3'b000) && (instr[31:20] == 12'h000);
-  wire is_ebreak = is_system && (funct3 == 3'b000) && (instr[31:20] == 12'h001);
-  wire issue_traps = issue_fire && (is_ecall | is_ebreak);
-
-  localparam logic [XLEN-1:0] TRAP_VEC = 32'h0000_0000;  // (observability only)
-  logic [XLEN-1:0] trap_epc_r;      // PC of the trapping instruction (precise)
-  logic [31:0]     trap_cause_r;    // 11 = ecall-from-M, 3 = ebreak
-  logic            trap_taken_r;    // sticky: a precise trap has been taken
-  logic [31:0]     flushed_count_r; // # of younger entries flushed by a trap
-
-  // flush pulse: asserted the cycle a trapping head commits.
-  wire flush = do_commit & head_trap;
-
-  // ==========================================================================
-  // Next-PC / control transfer (front-end steering happens at ISSUE)
-  // ==========================================================================
-  // sequential advance is +2 for a compressed instruction, +4 for a full one.
-  wire [XLEN-1:0] pc_incr     = cur_is_c ? 32'd2 : 32'd4;
-  wire [XLEN-1:0] pc_plus4    = pc + pc_incr;
-  wire [XLEN-1:0] br_target   = pc + imm_b;   // B-imm is offset from current PC
-  wire [XLEN-1:0] jal_target  = pc + imm_j;   // J-imm is offset from current PC
-  wire [XLEN-1:0] jalr_target = (rs1_val + imm_i) & ~32'd1;
-
-  // The front-end holds (pc stays) whenever issue stalls, or we are on a load's
-  // 1st beat, or a store's 2nd commit beat freezes issue this cycle.
-  // Hold PC on: any issue stall, a crossing load's 1st beat (load_beat_stall),
-  // or a crossing store's 2nd commit beat (store_beat2). On a crossing load's
-  // 2nd beat (mem_beat2) the load COMPLETES and PC must ADVANCE, so mem_beat2 is
-  // intentionally NOT a hold condition here.
-  // Also hold on an AMO<op> 1st (load) beat so the same atomic re-issues next
-  // cycle for its 2nd (store) beat; on beat2 the atomic completes and PC advances.
-  // Also hold on a straddling instruction's 1st fetch beat (fetch_hold) so the
-  // same PC re-fetches next cycle to read the high half.
-  wire hold_front = issue_stall | load_beat_stall | store_beat2 | amo_beat_stall
-                  | fetch_hold | (commit_mem_busy & is_mem);
-
-  // Speculative-branch predicted next-PC (used only when br_spec fires): steer to
-  // the predicted target if predict_taken, else fall through sequentially. The
-  // branch's ACTUAL direction is resolved at the ROB head and corrected there.
-  wire [XLEN-1:0] spec_next = predict_taken ? predict_target : pc_plus4;
-
-  always_comb begin
-    pc_next = pc_plus4;
-    if (flush)                          pc_next = TRAP_VEC;         // precise trap
-    else if (br_mispredict)             pc_next = br_redirect_target;// branch correction
-    else if (hold_front)                pc_next = pc;               // stall/replay
-    else if (br_spec_fire)              pc_next = spec_next;        // speculative branch
-    else if (is_branch && branch_taken) pc_next = br_target;
-    else if (is_jal)                    pc_next = jal_target;
-    else if (is_jalr)                   pc_next = jalr_target;
-`ifdef RISCV_DEBUG
-    // Debug overrides (highest priority): while halted OR draining-to-halt, hold
-    // PC so the front end is frozen at the halt boundary. On resume, redirect to
-    // the saved dpc so execution continues exactly where it was halted.
-    if (dbg_resume)                     pc_next = dpc_r;            // resume from dpc
-    else if (debug_mode | halt_pending) pc_next = pc;              // frozen / draining
-`endif
-  end
-  // NOTE: an ecall/ebreak does NOT stop fetch — younger ops keep issuing into
-  // the ROB behind it and may COMPLETE. Only when the trapping entry reaches the
-  // ROB head is the trap TAKEN (precise): the flush then discards every younger
-  // (already-completed) entry and redirects PC. This is what makes the trap
-  // precise w.r.t. out-of-order completion.
-
-  // ==========================================================================
-  // ROB allocation-decode: what does the issuing instruction put in its entry?
-  // ==========================================================================
-  wire alloc_fire   = issue_is_fast | mdu_start;  // an entry is allocated
-  wire alloc_rd_we  = writes_rd;
-  wire alloc_store  = issue_fire && is_store && ~load_beat_stall;
-  wire alloc_trap   = issue_traps;
-
-  // store request captured at issue (address/data/be), including crossing 2nd
-  // beat. Computed from the same st_win/be_win used before.
-  wire [XLEN-1:0] st_base  = mem_cross ? {mem_addr[XLEN-1:2], 2'b00} : mem_addr;
-  wire [3:0]      st_be_lo = be_win[3:0];
-  wire [3:0]      st_be_hi = be_win[7:4];
-
-  // ==========================================================================
-  // RISC-V Debug Module — hart-side implementation (RISCV_DEBUG-gated)
-  // ==========================================================================
-  //   Minimal-but-real external-triggered debug. All state and effects here are
-  //   inside `ifdef RISCV_DEBUG so the compliance / SoC build (no RISCV_DEBUG)
-  //   is byte-for-byte identical to the verified non-debug core.
-  //
-  //   HALT (precise): haltreq (or an EBREAK retiring while the debugger has armed
-  //   halt-on-break) sets halt_pending. While pending, ISSUE is gated so no new
-  //   instruction enters the ROB; the in-flight window DRAINS. When the ROB is
-  //   empty we enter Debug Mode at a clean instruction boundary — save PC into
-  //   dpc, set dcsr.cause, and freeze the front end (PC held, issue gated). No
-  //   instruction retires while halted, so the architectural register/CSR/memory
-  //   state is precise and stable for the debugger to inspect.
-  //
-  //   ABSTRACT GPR ACCESS (while halted): a single-cycle abstract command.
-  //     * READ  — mux the SHADOW regfile read port (idle while halted, since no
-  //               speculative branch can be resolving) onto abs_regno; the value
-  //               is returned in abs_rdata.
-  //     * WRITE — drive the architectural commit write port (rf_we/rf_wa/rf_wd),
-  //               which is otherwise idle while halted (nothing commits). The
-  //               same write updates BOTH the primary and shadow regfiles (they
-  //               share this write port), keeping them coherent. Takes effect on
-  //               the next clock edge, in time to be read back or used on resume.
-  //   abs_done pulses one cycle after abs_start; abs_rdata holds the last read.
-  //
-  //   RESUME: resumereq clears Debug Mode; the front end restarts from dpc (any
-  //   debug-written register value is already in the RF, so it is in effect).
-  // ==========================================================================
-`ifdef RISCV_DEBUG
-  logic            debug_mode;    // hart is halted in Debug Mode
-  logic            halt_pending;  // haltreq latched; draining ROB before halting
-  logic [XLEN-1:0] dpc_r;         // saved PC on halt
-  logic [2:0]      dcsr_cause_r;  // dcsr.cause: 1=ebreak, 3=haltreq, 4=step
-  logic [XLEN-1:0] abs_rdata_r;   // last abstract-read value
-  logic            abs_done_r;    // abstract-command-complete pulse (registered)
-  logic            abs_read_reg;  // an abstract READ is registered this cycle
-  logic [4:0]      abs_read_no;   // ...for this GPR (read result available next)
-
-  // Enter Debug Mode when a halt is pending and the ROB has fully drained (a
-  // precise instruction boundary: nothing older is in flight, nothing younger
-  // has issued). A resume request pulls us back out.
-  wire dbg_enter  = halt_pending & rob_empty & ~debug_mode;
-  wire dbg_resume = debug_mode & resumereq;
-
-  // While a halt is pending OR we are halted, ISSUE is gated (see issue_fire).
-  wire dbg_freeze_issue = halt_pending | debug_mode;
-
-  // An abstract WRITE command (halted) drives the shared commit write port.
-  wire dbg_gpr_we = debug_mode & abs_start & abs_write & (abs_regno != 5'd0);
-
-  // Debug status outputs.
-  assign dbg_halted = debug_mode;
-  assign dpc_o      = dpc_r;
-  assign dcsr_o     = {23'd0, dcsr_cause_r, 6'd0};   // cause in bits [8:6]
-  assign abs_rdata  = abs_rdata_r;
-  assign abs_done   = abs_done_r;
-`endif
-
-  // ==========================================================================
-  // Sequential state
-  // ==========================================================================
-  integer k;
+  logic        x0_v, x0_we;
+  tag_t        x0_tag;
+  logic [31:0] x0_a, x0_b;
+  logic [1:0]  x0_sa, x0_sb;
+  pay0_t       x0_p;
   always_ff @(posedge clk) begin
-    if (rst) begin
-      pc            <= RESET_PC;
-      for (k = 0; k < 32; k = k + 1) begin
-        rat_inrob[k] <= 1'b0;      // all arch regs start COMMITTED (in the RF)
-        rat_tag[k]   <= '0;
-      end
-      ooo_count_r   <= 32'd0;
-      commit_id_r   <= 32'd0;
-      rvfi_order_r  <= 64'd0;
-      mem_beat2     <= 1'b0;
-      ld_w0         <= 32'd0;
-      store_beat2   <= 1'b0;
-      resv_valid    <= 1'b0;
-      resv_addr     <= 32'd0;
-      amo_beat2     <= 1'b0;
-      strad_beat2   <= 1'b0;
-      strad_lo      <= 16'd0;
-      ir_valid      <= 1'b0;
-      ir            <= 32'd0;
-      rob_head      <= '0;
-      rob_tail      <= '0;
-      rob_count     <= '0;
-      inflight_stores <= '0;
-      mdu_tag       <= '0;
-      trap_epc_r    <= 32'd0;
-      trap_cause_r  <= 32'd0;
-      trap_taken_r  <= 1'b0;
-      flushed_count_r <= 32'd0;
-`ifdef RISCV_DEBUG
-      debug_mode    <= 1'b0;
-      halt_pending  <= 1'b0;
-      dpc_r         <= 32'd0;
-      dcsr_cause_r  <= 3'd0;
-      abs_rdata_r   <= 32'd0;
-      abs_done_r    <= 1'b0;
-      abs_read_reg  <= 1'b0;
-      abs_read_no   <= 5'd0;
-`endif
-      for (k = 0; k < ROB_N; k = k + 1) begin
-        rob_valid[k]    <= 1'b0;
-        rob_done[k]     <= 1'b0;
-        rob_rd[k]       <= 5'd0;
-        rob_rd_we[k]    <= 1'b0;
-        rob_val[k]      <= 32'd0;
-        rob_pc[k]       <= 32'd0;
-        rob_instr[k]    <= 32'd0;
-        rob_is_store[k] <= 1'b0;
-        rob_st_addr[k]  <= 32'd0;
-        rob_st_data[k]  <= 32'd0;
-        rob_st_be[k]    <= 4'd0;
-        rob_st_hi[k]    <= 1'b0;
-        rob_st_addr2[k] <= 32'd0;
-        rob_st_data2[k] <= 32'd0;
-        rob_st_be2[k]   <= 4'd0;
-        rob_is_trap[k]  <= 1'b0;
-        rob_is_mdu[k]   <= 1'b0;
-        rob_is_specbr[k]<= 1'b0;
-        rob_br_f3[k]    <= 3'd0;
-        rob_br_off[k]   <= 32'd0;
-        rob_br_pred[k]  <= 1'b0;
-        rob_br_c[k]     <= 1'b0;
-        rob_br_ghist[k] <= '0;
-        rob_rs1a[k]     <= 5'd0;
-        rob_rs2a[k]     <= 5'd0;
-        rob_rs1v[k]     <= 32'd0;
-        rob_rs2v[k]     <= 32'd0;
-        rob_pcw[k]      <= 32'd0;
-        rob_memaddr[k]  <= 32'd0;
-        rob_memrmask[k] <= 4'd0;
-        rob_memwmask[k] <= 4'd0;
-        rob_memrdata[k] <= 32'd0;
-        rob_memwdata[k] <= 32'd0;
-        rob_intr[k]     <= 1'b0;
-      end
+    x0_v <= sel_v[0] && !clr;
+    x0_we <= sel_we[0]; x0_tag <= sel_tag[0]; x0_p <= sel_p0;
+    x0_a <= sel_a[0].val; x0_b <= sel_b[0].val; x0_sa <= bsel(sel_a[0]); x0_sb <= bsel(sel_b[0]);
+  end
+  assign an_v[0] = sel_v[0] && sel_we[0], an_tag[0] = sel_tag[0];
+  wire [31:0] a0 = mux4(x0_sa, x0_a, w_val[0], w_val[1], w_val[2]);
+  wire [31:0] b0 = mux4(x0_sb, x0_b, w_val[0], w_val[1], w_val[2]);
+  logic [31:0] y0;
+  robx_alu u_alu0 (.op(x0_p.aop), .alt(x0_p.alt), .bit0(x0_p.bit0), .a(x0_p.passb ? 32'd0 : a0), .b(b0), .y(y0));
+
+  wire [31:0] jsum = a0 + {{20{x0_p.imm[11]}}, x0_p.imm};
+  wire cmp_eq  = (a0 == b0);
+  wire cmp_ltu = (a0 < b0);
+  wire cmp_lt  = (a0[31] != b0[31]) ? a0[31] : cmp_ltu;
+  logic br_tk;
+  always_comb unique case (x0_p.f3[2:1])
+    2'b00:   br_tk = cmp_eq  ^ x0_p.f3[0];
+    2'b10:   br_tk = cmp_lt  ^ x0_p.f3[0];
+    default: br_tk = cmp_ltu ^ x0_p.f3[0];
+  endcase
+  // was the fetch right? Branches execute in program order, so the first wrong one is the oldest.
+  wire        cf_taken = x0_p.br ? br_tk : (x0_p.jal || x0_p.jalr);
+  wire        tgt_ok   = (x0_p.ptgt == x0_p.tgt);
+  wire        cf_mis   = (x0_p.jal  && !(x0_p.ptaken && tgt_ok)) ||
+                         (x0_p.br   && (br_tk ? !(x0_p.ptaken && tgt_ok) : x0_p.ptaken)) ||
+                         (x0_p.jalr && !(x0_p.ptaken && x0_p.ptgt == jsum[31:1]));
+  wire [31:1] cf_next  = x0_p.jalr ? jsum[31:1] : (x0_p.jal || br_tk) ? x0_p.tgt : x0_p.seq;
+  wire        x0_cf    = x0_v && x0_p.cf && !mis_pend && !flush_q;       // counts only on the right path
+  assign      x0_mis   = x0_cf && cf_mis;
+
+  logic w0_mis, w0_tk;
+  always_ff @(posedge clk) begin
+    w_done[0] <= x0_v && !clr;
+    w_v[0]    <= x0_v && x0_we && !clr;
+    w_tag[0]  <= x0_tag; w_rd[0] <= x0_p.rd; w_val[0] <= y0;
+    w0_mis    <= x0_mis; w0_tk <= x0_p.br && br_tk;
+    if (clr) mis_pend <= 1'b0; else if (x0_mis) mis_pend <= 1'b1; else if (flush_d) mis_pend <= 1'b0;
+  end
+
+  // ==========================================================================
+  // X, queue 1 : ALU, multiplier, divider
+  // ==========================================================================
+  logic        x1_v, x1_we, x1_div;
+  tag_t        x1_tag;
+  logic [31:0] x1_a, x1_b;
+  logic [1:0]  x1_sa, x1_sb;
+  pay1_t       x1_p;
+  always_ff @(posedge clk) begin
+    x1_v   <= sel_v[1] && sel_k1 == 2'd0 && !clr;
+    x1_mul <= sel_v[1] && sel_k1 == 2'd1 && !clr;
+    x1_div <= sel_v[1] && sel_k1 == 2'd2 && !clr;
+    x1_we <= sel_we[1]; x1_tag <= sel_tag[1]; x1_p <= sel_p1;
+    x1_a <= sel_a[1].val; x1_b <= sel_b[1].val; x1_sa <= bsel(sel_a[1]); x1_sb <= bsel(sel_b[1]);
+  end
+  wire [31:0] a1 = mux4(x1_sa, x1_a, w_val[0], w_val[1], w_val[2]);
+  wire [31:0] b1 = mux4(x1_sb, x1_b, w_val[0], w_val[1], w_val[2]);
+  logic [31:0] y1;
+  robx_alu u_alu1 (.op(x1_p.aop), .alt(x1_p.alt), .bit0(1'b0), .a(x1_p.passb ? 32'd0 : a1), .b(b1), .y(y1));
+
+  // multiplier: partial products at the end of X, sum in the next cycle
+  wire               mul_sa = (x1_p.f3[1:0] == 2'b01) || (x1_p.f3[1:0] == 2'b10);
+  wire               mul_sb = (x1_p.f3[1:0] == 2'b01);
+  wire signed [16:0] mul_ah = {mul_sa & a1[31], a1[31:16]};
+  wire signed [16:0] mul_bh = {mul_sb & b1[31], b1[31:16]};
+  wire signed [16:0] mul_al = {1'b0, a1[15:0]};
+  wire signed [16:0] mul_bl = {1'b0, b1[15:0]};
+  (* use_dsp = "yes" *) logic signed [33:0] mul_ll, mul_lh, mul_hl, mul_hh;
+  logic        m2_v, m2_we, m2_hi;
+  tag_t        m2_tag;
+  logic [4:0]  m2_rd;
+  always_ff @(posedge clk) begin
+    mul_ll <= mul_al * mul_bl; mul_lh <= mul_al * mul_bh;
+    mul_hl <= mul_ah * mul_bl; mul_hh <= mul_ah * mul_bh;
+    m2_v   <= x1_mul && !clr;
+    m2_we  <= x1_we; m2_tag <= x1_tag; m2_rd <= x1_p.rd; m2_hi <= (x1_p.f3[1:0] != 2'b00);
+  end
+  wire signed [34:0] mul_mid = mul_lh + mul_hl;
+  wire        [63:0] mul_p   = {mul_hh[31:0], mul_ll[31:0]} + {{13{mul_mid[34]}}, mul_mid, 16'b0};
+  wire        [31:0] mul_res = m2_hi ? mul_p[63:32] : mul_p[31:0];
+
+  // divider: one at a time. Its result waits until the result register is free.
+  logic        div_done, div_pend, div_we, x1_dres;
+  tag_t        div_tag;
+  logic [4:0]  div_rd;
+  logic [31:0] div_result;
+  robx_div u_div (.clk, .rst(clr), .ce(1'b1), .start(x1_div), .is_signed(!x1_p.f3[0]), .is_rem(x1_p.f3[1]),
+                  .a(a1), .b(b1), .busy(), .done(div_done), .result(div_result));
+  assign div_inj = div_pend && !x1_mul;
+  always_ff @(posedge clk) begin
+    if (clr) begin div_act <= 1'b0; div_pend <= 1'b0; x1_dres <= 1'b0; end
+    else begin
+      if (sel_v[1] && sel_k1 == 2'd2) div_act <= 1'b1; else if (x1_dres) div_act <= 1'b0;
+      if (div_done) div_pend <= 1'b1; else if (div_inj) div_pend <= 1'b0;
+      x1_dres <= div_inj;
+    end
+    if (x1_div) begin div_tag <= x1_tag; div_we <= x1_we; div_rd <= x1_p.rd; end
+  end
+  assign an_v[1]   = (sel_v[1] && sel_k1 == 2'd0 && sel_we[1]) || (x1_mul && x1_we) || (div_inj && div_we);
+  assign an_tag[1] = x1_mul ? x1_tag : div_inj ? div_tag : sel_tag[1];
+  always_ff @(posedge clk) begin
+    w_done[1] <= (x1_v || m2_v || x1_dres) && !clr;
+    w_v[1]    <= ((x1_v && x1_we) || (m2_v && m2_we) || (x1_dres && div_we)) && !clr;
+    w_tag[1]  <= m2_v ? m2_tag : x1_dres ? div_tag : x1_tag;
+    w_rd[1]   <= m2_v ? m2_rd  : x1_dres ? div_rd  : x1_p.rd;
+    w_val[1]  <= m2_v ? mul_res : x1_dres ? div_result : y1;
+  end
+
+  // ==========================================================================
+  // X, queue 2 : address, store queue, loads
+  // ==========================================================================
+  logic        m_v, m_we, m_ld, m_uns, m_beat2;
+  logic [1:0]  m_mw, m_sa, m_sb;
+  tag_t        m_tag;
+  logic [4:0]  m_rd;
+  logic [31:0] m_base, m_sd, m_imm;
+  wire [31:0]  base = mux4(m_sa, m_base, w_val[0], w_val[1], w_val[2]);
+  wire [31:0]  sd   = mux4(m_sb, m_sd,   w_val[0], w_val[1], w_val[2]);
+  wire [31:0]  agu  = base + m_imm;
+  wire [1:0]   off  = agu[1:0];
+  wire         lq_full = lq_cnt[LQW], sq_full = (sq_cnt == 3'(SQ_N));
+  // an access that crosses a word boundary takes a second cycle here
+  wire         xing  = !m_beat2 && ((m_mw == 2'd2 && off != 2'b00) || (m_mw == 2'd1 && off == 2'b11));
+  wire         m_acc = m_v && (m_ld ? (dmem_rready && !lq_full) : !sq_full);
+  assign       m_hold = m_v && (!m_acc || xing);
+  assign       dmem_re    = m_v && m_ld && !lq_full;
+  assign       dmem_raddr = {agu[31:2], 2'b00};
+  always_ff @(posedge clk) begin
+    if (clr) m_v <= 1'b0;
+    else if (!m_hold) m_v <= sel_v[2];
+    if (m_hold) begin                        // stays: keep the operands
+      m_base <= base; m_sd <= sd; m_sa <= 2'd0; m_sb <= 2'd0;
+      if (m_acc) begin m_beat2 <= 1'b1; m_imm <= m_imm + 32'd4; end
     end else begin
-      pc <= pc_next;
-
-`ifdef RISCV_DEBUG
-      // -------------------- DEBUG MODULE sequencing -------------------------
-      // Latch a halt request (from the DM or an ebreak) into halt_pending; it
-      // stays pending until the ROB drains and we enter Debug Mode.
-      if (haltreq & ~debug_mode & ~halt_pending)
-        halt_pending <= 1'b1;
-
-      // Enter Debug Mode at a clean boundary (ROB drained). Save PC, set cause.
-      if (dbg_enter) begin
-        debug_mode   <= 1'b1;
-        halt_pending <= 1'b0;
-        dpc_r        <= pc;       // pc is held while draining, so this is precise
-        dcsr_cause_r <= 3'd3;     // 3 = haltreq
-      end
-
-      // Resume: leave Debug Mode; pc_next already steers to dpc_r this cycle.
-      if (dbg_resume)
-        debug_mode <= 1'b0;
-
-      // Abstract command completion + read capture (single cycle, while halted).
-      abs_done_r  <= 1'b0;
-      if (debug_mode & abs_start) begin
-        // READ: brs_rd1 is the async shadow read of abs_regno this cycle.
-        if (~abs_write) abs_rdata_r <= (abs_regno == 5'd0) ? 32'd0 : brs_rd1;
-        // WRITE takes effect via rf_we (dbg_gpr_we) at this same edge.
-        abs_done_r <= 1'b1;       // command complete (pulse)
-      end
-`endif
-
-      // ---------------- RVFI retire-order counter ---------------------------
-      // Bump on EVERY RVFI retirement (final commit of an entry, whether a
-      // normal op or a trapping instruction). retire_now excludes a crossing
-      // store's 1st (held) beat, so exactly one bump per architectural retire.
-      if (retire_now) rvfi_order_r <= rvfi_order_r + 64'd1;
-
-      // ---------------- LOAD misaligned 2-beat sequencing -------------------
-      // A branch-mispredict redirect ABORTS any in-progress front-end fetch
-      // sequencing: the speculative younger ops were flushed, so their load /
-      // straddle beats are void and PC is being redirected. Force the front-end
-      // multi-beat state back to idle so the redirected fetch starts clean.
-      if (br_mispredict) begin
-        mem_beat2   <= 1'b0;
-        strad_beat2 <= 1'b0;
-        ir_valid    <= 1'b0;
-      end else begin
-        if (load_beat_stall) ld_w0 <= dmem_rdata;   // capture word0 (loads)
-        mem_beat2 <= load_beat_stall;               // next cycle drives beat2
-
-        // ------------- RVC straddle 2-beat fetch sequencing ---------------
-        // beat1 of a straddling full instruction: capture its low half (the high
-        // half of the current aligned word) and advance to beat2 next cycle.
-        if (fetch_straddle) strad_lo <= imem_rdata[31:16];
-        strad_beat2 <= fetch_straddle;
-
-        // beat2 assembles the full instruction — LATCH it into the fetch buffer
-        // so it stays stable across any multi-beat EXECUTION (AMO RMW / load
-        // beats) that holds PC. Released once the instruction retires from the
-        // front-end (PC advances to the next instruction).
-        if (strad_beat2) begin
-          ir       <= strad_asm;
-          ir_valid <= 1'b1;
-        end else if (ir_valid && (pc_next != pc)) begin
-          ir_valid <= 1'b0;    // buffered straddling insn has issued; PC moved on
-        end
-      end
-
-      // ---------------- ATOMIC (A) 2-beat sequencing ------------------------
-      // AMO<op> beat1: capture the freshly-read old memory word for beat2's
-      // op(old,rs2) writeback and for the rd result. amo_beat2 advances to the
-      // store beat next cycle; it self-clears after the store beat.
-      if (amo_rmw_b1) ld_w0 <= dmem_rdata;
-      amo_beat2 <= amo_rmw_b1;
-
-      // ---------------- LR/SC reservation (single hart) ---------------------
-      // LR arms the reservation on its (word-aligned) address; SC clears it; a
-      // plain store COMMIT to the same word also clears it (memory was written
-      // out from under the reservation). Atomics run only with an empty ROB, so
-      // an LR/SC and a committing store never coincide.
-      if (amo_fire && is_lr) begin
-        resv_valid <= 1'b1;
-        resv_addr  <= amo_addr_al;
-      end else if (amo_fire && is_sc) begin
-        resv_valid <= 1'b0;
-      end else if (commit_store_fire &&
-                   ({rob_st_addr[rob_head][XLEN-1:2],2'b00} == resv_addr)) begin
-        resv_valid <= 1'b0;
-      end
-
-      // ---------------- FLUSH on precise trap -------------------------------
-      // A trapping head committed: clear the whole ROB, clear busy, redirect.
-      if (flush) begin
-        for (k = 0; k < ROB_N; k = k + 1) begin
-          rob_valid[k] <= 1'b0;
-          rob_done[k]  <= 1'b0;
-          rob_is_mdu[k]<= 1'b0;
-        end
-        rob_head  <= '0;
-        rob_tail  <= '0;
-        rob_count <= '0;
-        inflight_stores <= '0;
-        // RAT restore: the whole in-flight window is discarded; committed state is
-        // precise in the arch RF, so every arch reg maps back to the RF (busy=0).
-        for (k = 0; k < 32; k = k + 1) rat_inrob[k] <= 1'b0;
-        // precise architectural trap state
-        trap_taken_r    <= 1'b1;
-        trap_epc_r      <= head_pc;
-        trap_cause_r    <= (head_instr[20]) ? 32'd3 : 32'd11; // ebreak:3 ecall:11
-        // # of YOUNGER (still in ROB) entries that got flushed = occupancy-1
-        flushed_count_r <= (rob_count >= 1) ? (rob_count - 1) : 32'd0;
-
-      // ---------------- BRANCH MISPREDICT: partial flush --------------------
-      // The head speculative branch resolved the WRONG way. Every YOUNGER entry
-      // was fetched down the wrong path -> discard it. The branch itself stays,
-      // now RESOLVED: mark it done (retires next cycle) with its corrected next
-      // PC (pc_wdata). PC is redirected to hb_actual_pc via pc_next. All busy
-      // bits belong to the (now-flushed) younger ops or to already-committed
-      // older producers, so busy clears to 0 exactly (the branch writes no reg).
-      end else if (br_mispredict) begin
-        for (k = 0; k < ROB_N; k = k + 1) begin
-          // keep ONLY the head branch entry; flush every other (younger) entry.
-          if (k[RW-1:0] != rob_head) begin
-            rob_valid[k] <= 1'b0;
-            rob_done[k]  <= 1'b0;
-            rob_is_mdu[k]<= 1'b0;
-          end
-        end
-        // resolve the head branch in place
-        rob_done[rob_head]     <= 1'b1;
-        rob_is_specbr[rob_head]<= 1'b0;
-        rob_pcw[rob_head]      <= hb_actual_pc;   // corrected RVFI next-PC
-        rob_rs1v[rob_head]     <= brs_rd1;        // corrected RVFI operand reads
-        rob_rs2v[rob_head]     <= brs_rd2;
-        rob_tail  <= rob_head + 1'b1;             // tail just past the branch
-        rob_count <= {{RW{1'b0}}, 1'b1};          // only the branch remains
-        inflight_stores <= '0;
-        // RAT restore: every YOUNGER renamed producer was just flushed; the only
-        // surviving entry is the branch (writes no register), so every arch reg
-        // maps back to the committed arch RF (busy derives to 0).
-        for (k = 0; k < 32; k = k + 1) rat_inrob[k] <= 1'b0;
-        // If a flushed younger op owned the MDU, its result is now stale — the
-        // completion write is guarded by rob_is_mdu[mdu_tag]/rob_valid so a
-        // drained result is harmlessly dropped (the entry is invalid).
-
-      end else begin
-
-        // ------------- resolve a CORRECTLY-predicted spec branch ------------
-        // Operands matched the prediction: mark the head branch done so it
-        // retires normally next cycle, and fix its RVFI next-PC to the resolved
-        // (correct) value. No flush — the speculative path was right.
-        if (hb_resolve && hb_correct) begin
-          rob_done[rob_head]      <= 1'b1;
-          rob_is_specbr[rob_head] <= 1'b0;
-          rob_pcw[rob_head]       <= hb_actual_pc;
-          rob_rs1v[rob_head]      <= brs_rd1;   // corrected RVFI operand reads
-          rob_rs2v[rob_head]      <= brs_rd2;
-        end
-
-        // ------------- ALLOCATE a ROB entry at the tail (in-order) ----------
-        if (alloc_fire) begin
-          rob_valid[rob_tail]    <= 1'b1;
-          rob_pc[rob_tail]       <= pc;
-          rob_instr[rob_tail]    <= instr;
-          rob_rd[rob_tail]       <= rd;
-          rob_rd_we[rob_tail]    <= alloc_rd_we;
-          rob_is_store[rob_tail] <= alloc_store;
-          rob_is_trap[rob_tail]  <= alloc_trap;
-          rob_is_mdu[rob_tail]   <= mdu_start;
-          // done immediately for fast ops; not-done for MDU ops OR a SPECULATIVE
-          // branch (which must resolve from committed operands at the ROB head).
-          rob_done[rob_tail]     <= issue_is_fast & ~br_spec_fire;
-          rob_val[rob_tail]      <= issue_val;
-          // ---- speculative conditional-branch resolution info --------------
-          rob_is_specbr[rob_tail]<= br_spec_fire;
-          rob_br_f3[rob_tail]    <= funct3;
-          rob_br_off[rob_tail]   <= imm_b;
-          rob_br_pred[rob_tail]  <= predict_taken;
-          rob_br_c[rob_tail]     <= cur_is_c;
-          rob_br_ghist[rob_tail] <= ghist;
-          // store request
-          rob_st_addr[rob_tail]  <= st_base;
-          rob_st_data[rob_tail]  <= st_win[31:0];
-          rob_st_be[rob_tail]    <= st_be_lo;
-          rob_st_hi[rob_tail]    <= alloc_store && mem_cross;
-          rob_st_addr2[rob_tail] <= st_base + 32'd4;
-          rob_st_data2[rob_tail] <= st_win[63:32];
-          rob_st_be2[rob_tail]   <= st_be_hi;
-          // ---- RVFI capture (values SEEN BY this instruction at issue) ------
-          rob_rs1a[rob_tail]     <= uses_rs1 ? rs1 : 5'd0;
-          rob_rs2a[rob_tail]     <= uses_rs2 ? rs2 : 5'd0;
-          rob_rs1v[rob_tail]     <= uses_rs1 ? rs1_val : 32'd0;
-          rob_rs2v[rob_tail]     <= uses_rs2 ? rs2_val : 32'd0;
-          rob_pcw[rob_tail]      <= issue_pc_wdata;
-          rob_memaddr[rob_tail]  <= issue_memaddr;
-          rob_memrmask[rob_tail] <= issue_rmask;
-          rob_memwmask[rob_tail] <= issue_wmask;
-          rob_memrdata[rob_tail] <= issue_memrdata;
-          rob_memwdata[rob_tail] <= issue_memwdata;
-          rob_intr[rob_tail]     <= trap_taken_r; // first insn after a taken trap
-          // ---- RENAME the destination -------------------------------------
-          // Point arch reg rd's map at THIS ROB entry (its value's new home).
-          // A later writer of rd will simply re-point past us — no WAW stall.
-          // (busy[] derives from rat_inrob, so this also marks rd busy.)
-          if (writes_rd && (rd != 5'd0)) begin
-            rat_inrob[rd] <= 1'b1;
-            rat_tag[rd]   <= rob_tail;
-          end
-          if (mdu_start) mdu_tag <= rob_tail;
-          rob_tail  <= rob_tail + 1'b1;
-          // count update combined with commit below
-        end
-
-        // ------------- MDU completion writes its (older) entry OoO ----------
-        // The div finishing here fills an entry that was allocated earlier; if
-        // younger entries are already done, this is an out-of-order completion.
-        if (mdu_fresh_done && rob_valid[mdu_tag] && ~rob_done[mdu_tag]
-            && rob_is_mdu[mdu_tag]) begin
-          rob_done[mdu_tag] <= 1'b1;
-          rob_val[mdu_tag]  <= mdu_result;
-          rob_is_mdu[mdu_tag] <= 1'b0;
-          // OoO-completion detector: does any YOUNGER entry (allocated after
-          // mdu_tag, still in flight) already have done==1? If so, that younger
-          // op completed before this older div -> count an OoO completion.
-          begin : ooo_detect
-            integer j; logic [RW-1:0] idx2; logic younger_done; logic past_tag;
-            younger_done = 1'b0; past_tag = 1'b0;
-            for (j = 0; j < ROB_N; j = j + 1) begin
-              idx2 = rob_head + j[RW-1:0];
-              if (j[RW:0] < rob_count) begin
-                if (past_tag && rob_done[idx2]) younger_done = 1'b1;
-                if (idx2 == mdu_tag) past_tag = 1'b1;
-              end
-            end
-            if (younger_done) ooo_count_r <= ooo_count_r + 32'd1;
-          end
-        end
-
-        // ------------- COMMIT from the head (in program order) --------------
-        // A crossing store needs 2 write beats; on the 1st commit cycle we set
-        // store_beat2 and HOLD the head for one more cycle to write base+4.
-        if (do_commit && ~head_trap) begin
-          if (head_store && rob_st_hi[rob_head] && ~store_beat2) begin
-            // 1st store beat done this cycle; arm the 2nd beat, keep the head.
-            store_beat2 <= 1'b1;
-          end else begin
-            // final commit of this entry (fast op, load, aligned store, or the
-            // 2nd beat of a crossing store): retire it.
-            store_beat2         <= 1'b0;
-            rob_valid[rob_head] <= 1'b0;
-            rob_done[rob_head]  <= 1'b0;
-            rob_head            <= rob_head + 1'b1;
-            commit_id_r         <= commit_id_r + 32'd1;
-            // RAT retire: the committed value is now in the arch RF. If this arch
-            // reg's map STILL points at the committing entry (no younger writer
-            // re-renamed it), fall the map back to the RF. If a younger writer
-            // already re-pointed rat_tag[head_rd] past us, leave it alone — that
-            // in-flight producer still owns the newest value.
-            // NOTE on same-cycle hazards vs. the allocate above (both may write
-            // rat_*[head_rd] with nonblocking assigns; this commit block is LATER
-            // in source order so it would otherwise clobber the allocate). We
-            // SUPPRESS the commit's map clear when a same-cycle allocate re-renames
-            // the SAME arch reg — the allocate's fresh in-flight mapping must win.
-            if (head_rd_we && (head_rd != 5'd0) &&
-                ~(alloc_fire && writes_rd && (rd != 5'd0) && (rd == head_rd))) begin
-              if (rat_inrob[head_rd] && (rat_tag[head_rd] == rob_head))
-                rat_inrob[head_rd] <= 1'b0;
-            end
-          end
-        end
-
-        // ------------- ROB occupancy bookkeeping ----------------------------
-        // net change = +alloc - (final commit this cycle). A crossing-store 1st
-        // beat is NOT a final commit (head held), so it doesn't decrement.
-        begin : occ
-          logic did_alloc; logic did_retire; logic did_alloc_st; logic did_retire_st;
-          did_alloc  = alloc_fire;
-          did_retire = do_commit && ~head_trap &&
-                       ~(head_store && rob_st_hi[rob_head] && ~store_beat2);
-          unique case ({did_alloc, did_retire})
-            2'b10: rob_count <= rob_count + 1'b1;
-            2'b01: rob_count <= rob_count - 1'b1;
-            default: rob_count <= rob_count;   // 00 or 11 -> no change
-          endcase
-          // in-flight store bookkeeping (a store both alloc'd and retired in the
-          // same cycle is impossible here: a store cannot be head and tail-new
-          // simultaneously when it must first pass through the ROB, but guard it)
-          did_alloc_st  = alloc_fire && alloc_store;
-          did_retire_st = did_retire && head_store;
-          unique case ({did_alloc_st, did_retire_st})
-            2'b10: inflight_stores <= inflight_stores + 1'b1;
-            2'b01: inflight_stores <= inflight_stores - 1'b1;
-            default: inflight_stores <= inflight_stores;
-          endcase
-        end
-      end
+      m_we <= sel_we[2]; m_ld <= sel_p2.load; m_uns <= sel_p2.uns; m_mw <= sel_p2.mw; m_tag <= sel_tag[2]; m_rd <= sel_p2.rd;
+      m_base <= sel_a[2].val; m_sd <= sel_b[2].val; m_sa <= bsel(sel_a[2]); m_sb <= bsel(sel_b[2]);
+      m_imm <= {{20{sel_p2.imm[11]}}, sel_p2.imm}; m_beat2 <= 1'b0;
     end
   end
 
+  // ---- store queue: place 0 is the oldest. Place `sq_gone` keeps the store that has just left,
+  //      for a load that was compared while it was still there. ------------------------------------
+  typedef struct packed { logic [31:2] a; logic [3:0] be; logic [31:0] d; } sqe_t;
+  sqe_t        sq [0:SQ_N-1];
+  sqe_t        sq_gone;
+  logic [2:0]  sq_nc;                        // so many have left the reorder buffer
+  logic [2:0]  sq_com;                       // so many leave it now
+  wire [31:0]  st_raw = (m_mw == 2'd0) ? {24'b0, sd[7:0]} : (m_mw == 2'd1) ? {16'b0, sd[15:0]} : sd;
+  wire [63:0]  st_win = {32'b0, st_raw} << {off, 3'b000};
+  wire [7:0]   be_win = ((m_mw == 2'd0) ? 8'h01 : (m_mw == 2'd1) ? 8'h03 : 8'h0F) << off;
+  sqe_t        sq_in;
+  assign sq_in = '{a: agu[31:2], be: m_beat2 ? be_win[7:4] : be_win[3:0], d: m_beat2 ? st_win[63:32] : st_win[31:0]};
+  wire         sq_push = m_acc && !m_ld && !flush_q;
+  logic        s_wr; logic [31:0] s_a, s_wd;
+  wire         sq_pop  = (sq_nc != 3'd0) && dmem_wready;
+  assign dmem_we    = (sq_nc != 3'd0) || s_wr;
+  assign dmem_waddr = s_wr ? {s_a[31:2], 2'b00} : {sq[0].a, 2'b00};
+  assign dmem_be    = s_wr ? 4'b1111 : sq[0].be;
+  assign dmem_wdata = s_wr ? s_wd : sq[0].d;
+  wire [2:0]   sq_put = sq_cnt - {2'b0, sq_pop};
+  always_ff @(posedge clk) begin
+    if (rst) begin sq_cnt <= '0; sq_nc <= '0; end
+    else begin
+      sq_nc  <= sq_nc + sq_com - {2'b0, sq_pop};
+      sq_cnt <= flush_q ? sq_nc - {2'b0, sq_pop} : sq_cnt + {2'b0, sq_push} - {2'b0, sq_pop};
+    end
+    if (sq_pop) begin
+      sq_gone <= sq[0];
+      for (int i = 0; i < SQ_N - 1; i++) sq[i] <= sq[i+1];
+    end
+    if (sq_push) sq[sq_put[$clog2(SQ_N)-1:0]] <= sq_in;
+    st_fin <= m_acc && !m_ld && !xing && !clr; st_fin_tag <= m_tag; st_fin_two <= m_beat2;
+  end
+
+  // ---- loads that wait for memory --------------------------------------------------------------
+  typedef struct packed { logic we, uns, two, last, kill; logic [1:0] mw, off; tag_t tag; logic [4:0] rd; } lqe_t;
+  lqe_t        lq [0:LQ_N-1];
+  logic [3:0]  lq_fm [0:LQ_N-1];             // bytes that come from the store queue
+  logic [31:0] lq_fd [0:LQ_N-1];
+  logic [LQW-1:0] lq_w, lq_r, lv_i;
+  logic        lv_v;                         // a load was accepted in the last cycle
+  logic [SQ_N:0] lv_m;                       // its matches: bit 0 sq_gone, bit i+1 place i
+  wire         lq_push = dmem_re && dmem_rready;
+  lqe_t        lq_in, lq_out;
+  assign lq_in = '{we: m_we, uns: m_uns, two: m_beat2, last: !xing, kill: flush_q, mw: m_mw, off: off, tag: m_tag, rd: m_rd};
+  wire         lq_byp = (lq_cnt == '0);      // the answer belongs to the load accepted in this cycle
+  assign lq_out = lq_byp ? lq_in : lq[lq_r];
+  logic [SQ_N-1:0] sq_eq;
+  always_comb for (int i = 0; i < SQ_N; i++) sq_eq[i] = (3'(i) < sq_cnt) && (sq[i].a == agu[31:2]);
+  // youngest store for each byte
+  logic [3:0]  fl_m;
+  logic [31:0] fl_d;
+  always_comb begin
+    fl_m = '0; fl_d = '0;
+    for (int b = 0; b < 4; b++) begin
+      logic [SQ_N:0] h, g;
+      h[0] = lv_m[0] && sq_gone.be[b];
+      for (int i = 0; i < SQ_N; i++) h[i+1] = lv_m[i+1] && sq[i].be[b];
+      for (int i = 0; i <= SQ_N; i++) begin
+        g[i] = h[i];
+        for (int j = i + 1; j <= SQ_N; j++) if (h[j]) g[i] = 1'b0;
+      end
+      fl_m[b] = |h;
+      if (g[0]) fl_d[8*b +: 8] = fl_d[8*b +: 8] | sq_gone.d[8*b +: 8];
+      for (int i = 0; i < SQ_N; i++) if (g[i+1]) fl_d[8*b +: 8] = fl_d[8*b +: 8] | sq[i].d[8*b +: 8];
+    end
+  end
+  // the answer: r_* describe the load whose data is on dmem_rdata
+  logic        r_v, r_live;
+  lqe_t        r;
+  logic [3:0]  r_fm;
+  logic [31:0] r_fd, ld_w0;
+  assign an_v[2]   = dmem_rsoon && lq_out.we && lq_out.last && !lq_out.kill && !flush_q;
+  assign an_tag[2] = lq_out.tag;
+  always_ff @(posedge clk) begin
+    if (rst) begin lq_cnt <= '0; lq_w <= '0; lq_r <= '0; lv_v <= 1'b0; r_v <= 1'b0; end
+    else begin
+      lq_cnt <= lq_cnt + {{LQW{1'b0}}, lq_push} - {{LQW{1'b0}}, dmem_rsoon};
+      if (lq_push) lq_w <= lq_w + 1'b1;
+      if (dmem_rsoon) lq_r <= lq_r + 1'b1;
+      lv_v <= lq_push;
+      r_v  <= dmem_rsoon && !lq_out.kill && !flush_q;
+    end
+    if (lq_push) lq[lq_w] <= lq_in;
+    if (flush_q) for (int i = 0; i < LQ_N; i++) lq[i].kill <= 1'b1;
+    lv_i <= lq_w;
+    lv_m <= sq_pop ? {1'b0, sq_eq} : {sq_eq, 1'b0};
+    if (lv_v) begin lq_fm[lv_i] <= fl_m; lq_fd[lv_i] <= fl_d; end
+    r      <= lq_out;
+    r_live <= lq_byp;
+    r_fm   <= (lv_v && lv_i == lq_r) ? fl_m : lq_fm[lq_r];
+    r_fd   <= (lv_v && lv_i == lq_r) ? fl_d : lq_fd[lq_r];
+  end
+  wire [3:0]  fm = r_live ? fl_m : r_fm;
+  wire [31:0] fd = r_live ? fl_d : r_fd;
+  logic [31:0] ld_w;
+  always_comb for (int b = 0; b < 4; b++) ld_w[8*b +: 8] = fm[b] ? fd[8*b +: 8] : dmem_rdata[8*b +: 8];
+  wire [63:0] ld_comb = r.two ? {ld_w, ld_w0} : {32'b0, ld_w};
+  wire [63:0] ld_sh   = ld_comb >> {r.off, 3'b000};
+  always_ff @(posedge clk) begin
+    if (r_v && !r.last) ld_w0 <= ld_w;
+    w_done[2] <= r_v && r.last && !clr;
+    w_v[2]    <= r_v && r.last && r.we && !clr;
+    w_tag[2]  <= r.tag; w_rd[2] <= r.rd;
+    w_val[2]  <= (r.mw == 2'd0) ? {{24{!r.uns && ld_sh[7]}},  ld_sh[7:0]} :
+                 (r.mw == 2'd1) ? {{16{!r.uns && ld_sh[15]}}, ld_sh[15:0]} : ld_sh[31:0];
+    aq_v <= clr ? 3'd0 : an_v; aq_tag <= an_tag;
+  end
+
   // ==========================================================================
-  // BRANCH-PREDICTOR UPDATE (gshare BHT + BTB + GHR)
-  //   Two training sources, both for CONDITIONAL branches only (the only ops
-  //   whose prediction is ever consumed here):
-  //     * a SPECULATIVE branch resolving at the ROB head (hb_resolve): use its
-  //       recorded PC / ghist snapshot and the resolved actual direction/target.
-  //     * a NON-speculative branch resolving at ISSUE (operands were ready):
-  //       train from the live PC / ghist and its computed branch_taken.
-  //   Purely advisory state — never gates correctness, only future accuracy.
+  // Reorder buffer
   // ==========================================================================
-  // pick the training source for this cycle (spec resolution takes precedence;
-  // a spec resolution and a fresh non-spec branch issue never both need the port
-  // in a way that matters — we prefer the resolving one).
-  wire                 bp_upd_en;
-  wire [XLEN-1:0]      bp_upd_pc;
-  wire                 bp_upd_taken;
-  wire [XLEN-1:0]      bp_upd_tgt;
-  wire [GHR_BITS-1:0]  bp_upd_ghist;
+  typedef struct packed { logic we, st, ld, br; logic [1:0] q; logic [4:0] rd; } rinfo_t;
+  wire tag_t tail1 = tail + tag_t'(1);
+  wire tag_t head1 = head + tag_t'(1);
+  logic [31:0] vA, vB;
+  logic [ROB_N-1:0] tkn;                     // the branch was taken
+  // Two neighbouring entries lie in different halves of every memory: one write and one read each.
+  rinfo_t      ri_r [0:1];
+  logic [31:0] rv_r [0:1];
+  logic [62:0] rp_r [0:1];                   // {pc, instr}, only for the trace
+  generate for (genvar p = 0; p < 2; p++) begin : g_rob
+    (* ram_style = "distributed" *) rinfo_t      ri [0:ROB_N/2-1];
+    (* ram_style = "distributed" *) logic [62:0] rp [0:ROB_N/2-1];
+    wire isA = (tail[0] == 1'(p));
+    wire [RBW-2:0] wi = isA ? tail[RBW-1:1] : tail1[RBW-1:1];
+    wire [RBW-2:0] hi = (head[0] == 1'(p)) ? head[RBW-1:1] : head1[RBW-1:1];
+    always_ff @(posedge clk) if (isA ? dspA : dspB) begin
+      ri[wi] <= isA ? '{we: dA.wr, st: dA.store, ld: dA.load, br: dA.br, q: qA, rd: rdA}
+                    : '{we: dB.wr, st: dB.store, ld: dB.load, br: dB.br, q: qB, rd: rdB};
+      rp[wi] <= isA ? {q0.pc, q0.instr} : {q1.pc, q1.instr};
+    end
+    assign ri_r[p] = ri[hi];
+    assign rp_r[p] = rp[hi];
+    logic [31:0] v_b [0:2];
+    for (genvar k = 0; k < 3; k++) begin : g_b
+      (* ram_style = "distributed" *) logic [31:0] rv [0:ROB_N/2-1];
+      always_ff @(posedge clk) if (w_done[k] && w_tag[k][0] == 1'(p)) rv[w_tag[k][RBW-1:1]] <= w_val[k];
+      assign v_b[k] = rv[hi];
+    end
+    assign rv_r[p] = (ri_r[p].q == 2'd0) ? v_b[0] : (ri_r[p].q == 2'd1) ? v_b[1] : v_b[2];
+  end endgenerate
+  wire rinfo_t hA = ri_r[head[0]], hB = ri_r[!head[0]];
+  assign vA = rv_r[head[0]];
+  assign vB = rv_r[!head[0]];
 
-  wire nonspec_br_issue = issue_fire & is_branch & ~br_spec;
+  // ---- commit --------------------------------------------------------------------------
+  wire cmA = vld[head] && done[head];
+  wire cmB = cmA && !mis[head] && vld[head1] && done[head1];
+  assign flush_d = (cmA && mis[head]) || (cmB && mis[head1]);
+  assign sq_com  = ((cmA && hA.st) ? (two[head]  ? 3'd2 : 3'd1) : 3'd0) +
+                   ((cmB && hB.st) ? (two[head1] ? 3'd2 : 3'd1) : 3'd0);
+  always_ff @(posedge clk) begin
+    flush_q <= flush_d && !rst;
+    if (rst || flush_d) begin
+      head <= '0; tail <= '0; cnt <= '0; vld <= '0;
+    end else begin
+      head <= head + tag_t'({cmB, cmA && !cmB});
+      tail <= tail + tag_t'({dspB, dspA && !dspB});
+      cnt  <= cnt + (RBW+1)'({dspB, dspA && !dspB}) - (RBW+1)'({cmB, cmA && !cmB});
+      if (cmA) vld[head]  <= 1'b0;
+      if (cmB) vld[head1] <= 1'b0;
+      if (dspA) vld[tail]  <= 1'b1;
+      if (dspB) vld[tail1] <= 1'b1;
+    end
+    for (int k = 0; k < 3; k++) if (w_done[k]) done[w_tag[k]] <= 1'b1;
+    if (w_done[0]) begin mis[w_tag[0]] <= w0_mis; tkn[w_tag[0]] <= w0_tk; end
+    if (st_fin) begin done[st_fin_tag] <= 1'b1; two[st_fin_tag] <= st_fin_two; end
+    if (dspA) begin done[tail]  <= 1'b0; mis[tail]  <= 1'b0; end
+    if (dspB) begin done[tail1] <= 1'b0; mis[tail1] <= 1'b0; end
+  end
 
-  assign bp_upd_en    = BPRED & (hb_resolve | nonspec_br_issue);
-  assign bp_upd_pc    = hb_resolve ? rob_pc[rob_head] : pc;
-  assign bp_upd_taken = hb_resolve ? hb_taken         : branch_taken;
-  assign bp_upd_tgt   = hb_resolve ? hb_taken_tgt     : br_target;
-  assign bp_upd_ghist = hb_resolve ? rob_br_ghist[rob_head] : ghist;
+  // ---- rename table -----------------------------------------------------------------------
+  always_ff @(posedge clk) begin
+    for (int r = 0; r < 32; r++)
+      for (int k = 0; k < 3; k++) if (nv_hit[k][r]) begin rat_busy[r] <= 1'b0; rat_loc[r] <= 2'(k + 1); end
+    if (cA_v && cA_we && cA_ser) rat_loc[cA_rd] <= 2'd0;
+`ifdef RISCV_DEBUG
+    if (dbg_do && abs_write) rat_loc[abs_regno] <= 2'd0;
+`endif
+    if (dspA && dA.wr) begin rat_busy[rdA] <= 1'b1; rat_tag[rdA] <= tail; end
+    if (dspB && dB.wr) begin rat_busy[rdB] <= 1'b1; rat_tag[rdB] <= tail1; end
+    if (clr) begin rat_busy <= '0; for (int r = 0; r < 32; r++) rat_loc[r] <= 2'd0; end
+  end
 
-  wire [BHT_BITS-1:0] bht_wr_idx = bp_upd_pc[BHT_BITS:1] ^ bp_upd_ghist[BHT_BITS-1:0];
-  wire [BTB_BITS-1:0] btb_wr_idx = bp_upd_pc[BTB_BITS:1];
-  wire [BTB_TAGW-1:0] btb_wr_tag = bp_upd_pc[XLEN-1:BTB_BITS+1];
+  // ==========================================================================
+  // Instructions that go alone, interrupts
+  // ==========================================================================
+  typedef enum logic [2:0] { S_IDLE, S_READ, S_LOAD, S_ALU, S_WRITE, S_DO, S_END } sst_e;
+  sst_e        st;
+  dec_t        s_d;
+  logic [31:0] s_instr, s_b, s_res;
+  logic [31:1] s_pc;
+  logic        s_comp, s_ptk, s_int;
+  logic [3:0]  s_icause;
+  assign s_busy = (st != S_IDLE);
+  wire [4:0]   s_f5   = s_instr[31:27];
+  wire         s_amo  = s_d.amo && !s_int;
+  wire         s_lr   = s_amo && (s_f5 == 5'b00010), s_sc = s_amo && (s_f5 == 5'b00011);
+  wire         s_amis = s_amo && (s_a[1:0] != 2'b00);
+  logic        resv_v;
+  logic [31:2] resv_a;
+  wire         sc_ok  = resv_v && (resv_a == s_a[31:2]);
+  logic [31:0] csr_rdata, csr_wval, mtvec_w, mepc_w;
+  wire [31:0]  csr_src = s_instr[14] ? {27'b0, s_instr[19:15]} : s_a;
+  always_comb unique case (s_instr[13:12])
+    2'b10:   csr_wval = s_res | csr_src;
+    2'b11:   csr_wval = s_res & ~csr_src;
+    default: csr_wval = csr_src;
+  endcase
+  wire         s_do    = (st == S_DO);
+  wire         s_trap  = s_int || s_d.ill || s_d.ecall || s_d.ebreak || s_amis;
+  wire         csr_wr  = s_d.csr && !s_int && !(s_instr[13:12] != 2'b01 && s_instr[19:15] == 5'd0);
+  wire [3:0]   s_cause = s_int ? s_icause : s_d.ill ? CAUSE_ILLEGAL : s_d.ecall ? CAUSE_ECALL_M :
+                         s_amis ? (s_lr ? 4'd4 : 4'd6) : CAUSE_BREAKPOINT;
+  wire [31:0]  s_tval  = s_int ? 32'd0 : s_d.ill ? s_instr : s_d.ecall ? 32'd0 : s_amis ? s_a : {s_pc, 1'b0};
+  wire [31:1]  s_seq   = s_pc + (s_comp ? 31'd1 : 31'd2);
+  wire         s_rdr   = s_do && (s_trap || s_d.mret || s_d.fencei || s_ptk);
+  assign       s_wr    = (st == S_WRITE);
+  always_ff @(posedge clk) begin
+    if (rst) begin st <= S_IDLE; resv_v <= 1'b0; end
+    else unique case (st)
+      S_IDLE:  if (serA || take_irq) st <= S_READ;
+      S_READ:  st <= !s_amo ? S_DO : !s_sc ? S_LOAD : (s_amis || !sc_ok) ? S_DO : S_WRITE;
+      S_LOAD:  if (w_done[2]) st <= (s_lr || s_amis) ? S_DO : S_ALU;
+      S_ALU:   st <= S_WRITE;
+      S_WRITE: if (dmem_wready) st <= S_DO;
+      S_DO:    st <= S_END;
+      default: st <= S_IDLE;
+    endcase
+    if (!rst) begin
+      if (s_do && s_lr && !s_amis) begin resv_v <= 1'b1; resv_a <= s_a[31:2]; end
+      else if ((s_do && s_sc && !s_amis) || (sq_com != 3'd0)) resv_v <= 1'b0;
+    end
+    if (st == S_IDLE) begin
+      s_d <= dA; s_instr <= q0.instr; s_pc <= q0.pc; s_comp <= q0.comp; s_ptk <= q0.ptaken;
+      s_a <= d_op[0].val; s_b <= d_op[1].val; s_int <= take_irq; s_icause <= irq_cause;
+    end
+    if (st == S_READ)               s_res <= s_d.csr ? csr_rdata : {31'b0, !sc_ok};
+    if (st == S_LOAD && w_done[2])  s_res <= w_val[2];
+    if (st == S_READ && s_sc) s_wd <= s_b;
+    if (st == S_ALU) unique case (s_f5)
+      5'b00000: s_wd <= s_res + s_b;
+      5'b00100: s_wd <= s_res ^ s_b;
+      5'b01100: s_wd <= s_res & s_b;
+      5'b01000: s_wd <= s_res | s_b;
+      5'b10000: s_wd <= ($signed(s_res) < $signed(s_b)) ? s_res : s_b;      // MIN
+      5'b10100: s_wd <= ($signed(s_res) > $signed(s_b)) ? s_res : s_b;      // MAX
+      5'b11000: s_wd <= (s_res < s_b) ? s_res : s_b;                        // MINU
+      5'b11100: s_wd <= (s_res > s_b) ? s_res : s_b;                        // MAXU
+      default:  s_wd <= s_b;                                                // SWAP
+    endcase
+  end
 
-  integer bi;
+  // ---- retired instructions, from registers -------------------------------------------------
+  logic        cA_trap;
+  logic [31:1] cA_pc, cB_pc;
+  logic [31:0] cA_instr, cB_instr;
+  logic [1:0]  q_ret, q_evb, q_evt, q_evl, q_evs;
+  always_ff @(posedge clk) begin
+    cA_v    <= !rst && (cmA || (s_do && !s_int));
+    cB_v    <= !rst && cmB;
+    cA_ser  <= s_do;
+    cA_trap <= s_do && s_trap;
+    cA_we   <= s_do ? (s_d.wr && !s_trap) : hA.we;
+    cB_we   <= hB.we;
+    cA_rd   <= s_do ? s_instr[11:7] : hA.rd;       cB_rd <= hB.rd;
+    cA_val  <= s_do ? s_res : vA;                  cB_val <= vB;
+    {cA_pc, cA_instr} <= s_do ? {s_pc, s_instr} : rp_r[head[0]];
+    {cB_pc, cB_instr} <= rp_r[!head[0]];
+    q_ret <= rst ? 2'd0 : {1'b0, cmA} + {1'b0, cmB};
+    q_evb <= rst ? 2'd0 : {1'b0, cmA && hA.br} + {1'b0, cmB && hB.br};
+    q_evt <= rst ? 2'd0 : {1'b0, cmA && hA.br && tkn[head]} + {1'b0, cmB && hB.br && tkn[head1]};
+    q_evl <= rst ? 2'd0 : {1'b0, cmA && hA.ld} + {1'b0, cmB && hB.ld};
+    q_evs <= rst ? 2'd0 : {1'b0, cmA && hA.st} + {1'b0, cmB && hB.st};
+  end
+  assign retA_valid = cA_v; assign retA_pc = {cA_pc, 1'b0}; assign retA_instr = cA_instr;
+  assign retA_rd_we = cA_we; assign retA_rd = cA_rd; assign retA_val = cA_val;
+  assign retB_valid = cB_v; assign retB_pc = {cB_pc, 1'b0}; assign retB_instr = cB_instr;
+  assign retB_rd_we = cB_we; assign retB_rd = cB_rd; assign retB_val = cB_val;
+
+  // The counters see an instruction one cycle after it retired; one that goes alone retires in S_DO.
+  wire s_ok = s_do && !s_trap;
+  robx_csr #(.MISA_VAL((32'b01 << 30) | (1 << 12) | (1 << 8) | (1 << 2) | (1 << 0)),
+             .MIE_MASK(IRQ_EN ? 32'h0000_0888 : 32'd0)) u_csr (
+    .clk, .rst, .csr_addr(s_instr[31:20]), .csr_rdata,
+    .csr_we(s_do && csr_wr), .csr_wdata(csr_wval),
+    .priv_o(), .fetch_m_o(), .data_m_o(), .mmwp_o(), .mml_o(), .pmpcfg_o(), .pmpaddr_o(),
+    .trap_set(s_do && s_trap), .trap_cause({1'b0, s_cause}), .trap_interrupt(s_int),
+    .trap_epc({s_pc, 1'b0}), .trap_tval(s_tval),
+    .mret(s_ok && s_d.mret), .retire(s_ok ? 2'd1 : q_ret),
+    .ev_branch(q_evb), .ev_brtaken(q_evt), .ev_load(s_ok ? {1'b0, s_amo && !s_sc} : q_evl), .ev_store(s_ok ? {1'b0, s_amo && !s_lr} : q_evs),
+    .irq_timer(IRQ_EN && irq_timer), .irq_soft(IRQ_EN && irq_soft), .irq_ext(IRQ_EN && irq_ext),
+    .tw_o(), .mtvec_o(mtvec_w), .mepc_o(mepc_w), .irq_req, .irq_cause);
+
+  // ==========================================================================
+  // Correction and training of the fetch, from registers
+  // ==========================================================================
+  wire ph_go = dspA && phA;                  // D: no control transfer, but predicted as one
   always_ff @(posedge clk) begin
     if (rst) begin
-      ghist <= '0;
-      for (bi = 0; bi < BHT_ENTRIES; bi = bi + 1) bht[bi]       <= 2'b01; // weakly N-T
-      for (bi = 0; bi < BTB_ENTRIES; bi = bi + 1) btb_valid[bi] <= 1'b0;
-    end else if (bp_upd_en) begin
-      // 2-bit saturating counter toward the actual direction
-      if (bp_upd_taken) bht[bht_wr_idx] <= (bht[bht_wr_idx]==2'b11) ? 2'b11 : bht[bht_wr_idx]+2'b01;
-      else              bht[bht_wr_idx] <= (bht[bht_wr_idx]==2'b00) ? 2'b00 : bht[bht_wr_idx]-2'b01;
-      // GHR: shift in the outcome
-      ghist <= {ghist[GHR_BITS-2:0], bp_upd_taken};
-      // BTB: install/refresh the taken target on a taken branch
-      if (bp_upd_taken) begin
-        btb_valid[btb_wr_idx] <= 1'b1;
-        btb_tag  [btb_wr_idx] <= btb_wr_tag;
-        btb_tgt  [btb_wr_idx] <= bp_upd_tgt;
-        btb_isjal[btb_wr_idx] <= 1'b0;   // conditional branch (not unconditional)
-      end
+      rdr_q <= 1'b1; rdr_tgt_q <= RESET_PC[31:1]; t_en <= 1'b0; x_push <= 1'b0; x_pop <= 1'b0;
+    end else begin
+      if (x0_mis || s_rdr || ph_go || dbg_resume_now) begin
+        rdr_q     <= 1'b1;
+        rdr_tgt_q <= x0_mis ? cf_next : dbg_resume_now ? dpc : ph_go ? seqA[31:1] :
+                     s_trap ? mtvec_w[31:1] : s_d.mret ? mepc_w[31:1] : s_seq;
+      end else if (fce) rdr_q <= 1'b0;
+      // one cycle after a branch or jump has executed
+      if (x0_cf || ph_go || (s_rdr && s_ptk)) t_en <= 1'b1; else if (fce) t_en <= 1'b0;
+      if (x0_cf) begin x_push <= x0_p.call; x_pop <= x0_p.ret; end else if (fce) begin x_push <= 1'b0; x_pop <= 1'b0; end
+    end
+    if (x0_cf) begin
+      t_pc <= x0_p.pc; t_comp <= x0_p.comp; t_type <= x0_p.br ? BT_BRANCH : x0_p.ret ? BT_RET : BT_JUMP;
+      t_call <= x0_p.call; t_cond <= x0_p.br; t_taken <= cf_taken; t_tgt <= cf_next; t_bidx <= x0_p.bidx; t_ctr <= x0_p.ctr;
+      x_link <= x0_p.seq;
+    end else if (ph_go || (s_rdr && s_ptk)) begin
+      t_pc <= ph_go ? q0.pc : s_pc; t_comp <= ph_go ? q0.comp : s_comp; t_type <= BT_NONE; t_call <= 1'b0; t_cond <= 1'b0; t_taken <= 1'b0;
     end
   end
 
   // ==========================================================================
-  // Retire trace — the SINGLE head instruction that commits this cycle.
-  //   Strictly program order. A crossing-store 1st beat is NOT a retire.
+  // State of the reorder buffer for the custom instructions
   // ==========================================================================
-  wire retire_now = do_commit &&
-                    ~(head_store && rob_st_hi[rob_head] && ~store_beat2);
-  assign retire_valid  = retire_now;
-  assign retire_pc     = head_pc;
-  assign retire_instr  = head_instr;
-  assign retire_rd_we  = retire_now && head_rd_we && (head_rd != 5'd0) && ~head_trap;
-  assign retire_rd     = head_rd;
-  assign retire_rd_val = head_val;
+  // Rotated so that the oldest entry is bit 0. An entry is late-finished ("waiting") if it
+  // is done while an older one is not. Both counts are formed behind registers.
+  logic [ROB_N-1:0] r_nd, r_dn, wt;
+  logic [RBW-1:0]   r_head;
+  logic [3:0]       r_fin;                   // finished in the cycle before
+  tag_t             r_ftag [0:3];
+  logic [3:0]       ooo_h;
+  logic [RBW:0]     late_n;
+  always_comb begin
+    logic older;
+    older = 1'b0; late_n = '0;
+    for (int i = 0; i < ROB_N; i++) begin
+      wt[i] = older;
+      late_n = late_n + (RBW+1)'(r_dn[i] && older);
+      older = older || r_nd[i];
+    end
+  end
+  always_ff @(posedge clk) begin
+    for (int i = 0; i < ROB_N; i++) begin
+      r_nd[i] <= !clr && vld[tag_t'(i) + head] && !done[tag_t'(i) + head];
+      r_dn[i] <= !clr && vld[tag_t'(i) + head] &&  done[tag_t'(i) + head];
+    end
+    r_head <= head;
+    // seen together with the state after their `done` bits were set
+    fin_v <= {st_fin, w_done}; fin_t[0] <= w_tag[0]; fin_t[1] <= w_tag[1]; fin_t[2] <= w_tag[2]; fin_t[3] <= st_fin_tag;
+    for (int k = 0; k < 4; k++) begin r_fin[k] <= fin_v[k] && vld[fin_t[k]] && !clr; r_ftag[k] <= fin_t[k]; end
+    for (int k = 0; k < 4; k++) ooo_h[k] <= r_fin[k] && !clr && wt[r_ftag[k] - r_head];
+    if (rst) begin sb_ooo_count <= '0; rob_commit_id <= '0; end
+    else begin
+      sb_ooo_count  <= sb_ooo_count + {31'd0, ooo_h[0]} + {31'd0, ooo_h[1]} + {31'd0, ooo_h[2]} + {31'd0, ooo_h[3]};
+      rob_commit_id <= rob_commit_id + (s_ok ? 32'd1 : {30'd0, cmB, cmA && !cmB});
+    end
+    rob_late <= rst ? '0 : 32'(late_n);
+  end
+  logic [3:0] fin_v;
+  tag_t       fin_t [0:3];
+  assign sb_busy_mask  = rat_busy;
+  assign rob_occupancy = 32'(cnt);
 
   // ==========================================================================
-  // RVFI retirement port — driven from the ROB HEAD on the SAME cycle it
-  // commits (retire_now). Because commit is in program order, this single
-  // channel is a monotonic, gap-free description of the architectural retire
-  // stream. All fields are replayed from what the instruction saw at issue.
+  // Debug port: halt between two instructions, register access, resume
   // ==========================================================================
-  wire head_wr_reg = head_rd_we && (head_rd != 5'd0) && ~head_trap;
+`ifdef RISCV_DEBUG
+  logic       halt_req;
+  assign dbg_halted     = dbg_mode;
+  assign dbg_freeze     = dbg_mode || halt_req || haltreq;
+  assign dbg_resume_now = dbg_mode && resumereq;
+  assign dpc_o          = {dpc, 1'b0};
+  assign dcsr_o         = {4'd4, 19'd0, 3'd3, 4'd0, 2'b11};     // version 4, cause: halt request, prv = M
+  always_ff @(posedge clk) begin
+    if (rst) begin dbg_mode <= 1'b0; halt_req <= 1'b0; dpc <= '0; abs_done <= 1'b0; end
+    else begin
+      abs_done <= dbg_do;
+      if (dbg_do) abs_rdata <= d_op[0].val;
+      if (!dbg_mode && haltreq) halt_req <= 1'b1;
+      if (!dbg_mode && halt_req && all_idle && !mis_pend && !flush_q && !rdr_q && !s_busy && fce) begin
+        dbg_mode <= 1'b1; halt_req <= 1'b0; dpc <= q0v ? q0.pc : f_pc;
+      end
+      if (dbg_resume_now) dbg_mode <= 1'b0;
+    end
+  end
+`else
+  assign dbg_freeze = 1'b0; assign dbg_mode = 1'b0; assign dbg_resume_now = 1'b0; assign dpc = '0;
+`endif
 
-  assign rvfi_valid     = retire_now;
-  assign rvfi_order     = rvfi_order_r;
-  assign rvfi_insn      = head_instr;
-  assign rvfi_trap      = head_trap;
-  assign rvfi_halt      = 1'b0;
-  assign rvfi_intr      = rob_intr[rob_head];
-  assign rvfi_mode      = 2'b11;                 // machine mode (only mode here)
-  assign rvfi_ixl       = 2'b01;                 // XLEN==32
-  assign rvfi_rs1_addr  = rob_rs1a[rob_head];
-  assign rvfi_rs2_addr  = rob_rs2a[rob_head];
-  assign rvfi_rs1_rdata = rob_rs1v[rob_head];
-  assign rvfi_rs2_rdata = rob_rs2v[rob_head];
-  // rd write: 0/0 when the instruction writes no register (x0 or non-writer or
-  // trapped) — satisfies the x0 invariant (rd_addr==0 => rd_wdata==0).
-  assign rvfi_rd_addr   = head_wr_reg ? head_rd  : 5'd0;
-  assign rvfi_rd_wdata  = head_wr_reg ? head_val : 32'd0;
-  assign rvfi_pc_rdata  = head_pc;
-  // pc_wdata: a precise trap redirects to the trap vector; otherwise the
-  // architectural next PC captured at issue.
-  assign rvfi_pc_wdata  = head_trap ? TRAP_VEC : rob_pcw[rob_head];
-  assign rvfi_mem_addr  = rob_memaddr [rob_head];
-  assign rvfi_mem_rmask = rob_memrmask[rob_head];
-  assign rvfi_mem_wmask = rob_memwmask[rob_head];
-  assign rvfi_mem_rdata = rob_memrdata[rob_head];
-  assign rvfi_mem_wdata = rob_memwdata[rob_head];
-
+  // ==========================================================================
+  // RVFI: channel 0 = A (older), channel 1 = B. The values are noted where they are used.
+  // ==========================================================================
+`ifdef RISCV_FORMAL
+  typedef struct packed { logic [31:0] v1, v2; logic [31:1] npc; logic [31:0] ma, md, mr; logic [3:0] rm, wm; } fx_t;
+  fx_t  fx [0:ROB_N-1];
+  fx_t  fA, fB, fs;
+  logic f_intr;
+  logic [63:0] f_ord;
+  logic f_beat; tag_t f_rt;
+  dec_t fdA, fdB;
+  assign fdA = dec(cA_instr); assign fdB = dec(cB_instr);
+  always_ff @(posedge clk) begin
+    // sequential next pc at dispatch, overwritten by a control transfer
+    if (dspA) begin fx[tail]  <= '0; fx[tail].npc  <= seqA[31:1]; end
+    if (dspB) begin fx[tail1] <= '0; fx[tail1].npc <= seqB[31:1]; end
+    if (x0_v) begin fx[x0_tag].v1 <= a0; fx[x0_tag].v2 <= b0; if (x0_p.cf) fx[x0_tag].npc <= cf_next; end
+    if (x0_v && x0_p.bit0) fx[x0_tag].v1 <= b0;
+    if (x1_v || x1_mul || x1_div) begin fx[x1_tag].v1 <= a1; fx[x1_tag].v2 <= b1; end
+    if (m_acc && !s_busy && !flush_q) begin
+      if (!m_beat2) begin
+        fx[m_tag].v1 <= base; fx[m_tag].v2 <= sd; fx[m_tag].ma <= {agu[31:2], 2'b00}; fx[m_tag].md <= m_ld ? 32'd0 : st_win[31:0];
+        if (m_ld) fx[m_tag].rm <= be_win[3:0]; else fx[m_tag].wm <= be_win[3:0];
+      end
+    end
+    if (r_v && !s_busy && !r.two) fx[r.tag].mr <= ld_w;
+    fA <= s_do ? fs : fx[head]; fB <= fx[head1];
+    if (rst) begin f_ord <= '0; f_intr <= 1'b0; end
+    else begin
+      f_ord <= f_ord + {63'd0, cA_v} + {63'd0, cB_v};
+      if (s_do && s_int) f_intr <= 1'b1; else if (cA_v) f_intr <= 1'b0;
+    end
+  end
+  always_comb begin
+    fs = '0; fs.v1 = s_a; fs.v2 = s_b;
+    fs.npc = s_trap ? mtvec_w[31:1] : s_d.mret ? mepc_w[31:1] : s_seq;
+    fs.ma  = s_amo ? {s_a[31:2], 2'b00} : 32'd0; fs.md = s_wd; fs.mr = s_res;
+    fs.rm  = (s_amo && !s_sc && !s_amis) ? 4'hF : 4'h0;
+    fs.wm  = (s_amo && !s_lr && !s_amis && !(s_sc && s_res[0])) ? 4'hF : 4'h0;
+  end
+  wire [4:0] f1A = fdA.use1 ? cA_instr[19:15] : 5'd0, f2A = fdA.use2 ? cA_instr[24:20] : 5'd0;
+  wire [4:0] f1B = fdB.use1 ? cB_instr[19:15] : 5'd0, f2B = fdB.use2 ? cB_instr[24:20] : 5'd0;
+  assign rvfi_valid[0] = cA_v;                 assign rvfi_valid[1] = cB_v;
+  assign rvfi_order[0] = f_ord;                assign rvfi_order[1] = f_ord + 64'd1;
+  assign rvfi_insn[0]  = cA_instr;             assign rvfi_insn[1]  = cB_instr;
+  assign rvfi_trap[0]  = cA_trap;              assign rvfi_trap[1]  = 1'b0;
+  assign rvfi_halt[0]  = 1'b0;                 assign rvfi_halt[1]  = 1'b0;
+  assign rvfi_intr[0]  = f_intr;               assign rvfi_intr[1]  = 1'b0;
+  assign rvfi_mode[0]  = 2'b11;                assign rvfi_mode[1]  = 2'b11;
+  assign rvfi_ixl[0]   = 2'b01;                assign rvfi_ixl[1]   = 2'b01;
+  assign rvfi_rs1_addr[0] = f1A;               assign rvfi_rs1_addr[1] = f1B;
+  assign rvfi_rs2_addr[0] = f2A;               assign rvfi_rs2_addr[1] = f2B;
+  assign rvfi_rs1_rdata[0] = (f1A == 5'd0) ? 32'd0 : fA.v1;   assign rvfi_rs1_rdata[1] = (f1B == 5'd0) ? 32'd0 : fB.v1;
+  assign rvfi_rs2_rdata[0] = (f2A == 5'd0) ? 32'd0 : fA.v2;   assign rvfi_rs2_rdata[1] = (f2B == 5'd0) ? 32'd0 : fB.v2;
+  assign rvfi_rd_addr[0]  = cA_we ? cA_rd : 5'd0;             assign rvfi_rd_addr[1]  = cB_we ? cB_rd : 5'd0;
+  assign rvfi_rd_wdata[0] = cA_we ? cA_val : 32'd0;           assign rvfi_rd_wdata[1] = cB_we ? cB_val : 32'd0;
+  assign rvfi_pc_rdata[0] = {cA_pc, 1'b0};     assign rvfi_pc_rdata[1] = {cB_pc, 1'b0};
+  assign rvfi_pc_wdata[0] = {fA.npc, 1'b0};    assign rvfi_pc_wdata[1] = {fB.npc, 1'b0};
+  assign rvfi_mem_addr[0]  = fA.ma;            assign rvfi_mem_addr[1]  = fB.ma;
+  assign rvfi_mem_rmask[0] = fA.rm;            assign rvfi_mem_rmask[1] = fB.rm;
+  assign rvfi_mem_wmask[0] = fA.wm;            assign rvfi_mem_wmask[1] = fB.wm;
+  assign rvfi_mem_rdata[0] = fA.mr;            assign rvfi_mem_rdata[1] = fB.mr;
+  assign rvfi_mem_wdata[0] = fA.md;            assign rvfi_mem_wdata[1] = fB.md;
+`endif
 endmodule

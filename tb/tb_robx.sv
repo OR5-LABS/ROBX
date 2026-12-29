@@ -1,59 +1,48 @@
-// tb_robx.sv — smoke testbench for the ROBX OoO-class SoC.
-//   vvp sim/tb_robx +IMEM=programs/build/robx_smoke.hex
-// tohost == 1 -> PASS, else FAIL.
+// ============================================================================
+// tb_robx.sv — Self-checking TB for the dual-issue ROBX superscalar.
+// Prints lane-A then lane-B retires (program order) under +TRACE for cosim.
+// Also reports dual-issue rate. tohost: 1=PASS, else FAIL.
+// ============================================================================
 `timescale 1ns/1ps
 module tb_robx;
-  logic clk = 1'b0; always #5 clk = ~clk;
+  logic clk=0; always #5 clk=~clk;
   logic rst;
   logic [31:0] tohost; logic tohost_we;
-  logic rv; logic [31:0] rpc, rins, rval; logic rwe; logic [4:0] rrd;
+  logic rAv,rArw,rBv,rBrw; logic [4:0] rArd,rBrd;
+  logic [31:0] rApc,rAin,rAval,rBpc,rBin,rBval;
 
-  robx_soc dut(
-    .clk(clk), .rst(rst), .tohost(tohost), .tohost_we(tohost_we),
-    .retire_valid(rv), .retire_pc(rpc), .retire_instr(rins),
-    .retire_rd_we(rwe), .retire_rd(rrd), .retire_rd_val(rval)
-  );
+  robx_soc dut(.clk(clk),.rst(rst),.tohost(tohost),.tohost_we(tohost_we),
+    .retA_valid(rAv),.retA_pc(rApc),.retA_instr(rAin),.retA_rd_we(rArw),.retA_rd(rArd),.retA_val(rAval),
+    .retB_valid(rBv),.retB_pc(rBpc),.retB_instr(rBin),.retB_rd_we(rBrw),.retB_rd(rBrd),.retB_val(rBval));
 
-  string imem_file; integer i;
-  logic [31:0] max_busy = 0;
-  integer cycle = 0, maxcyc = 50000000;
-  integer n_ret = 0;
+  string imem_file; integer i,cycle=0,trace=0,n_ret=0,n_dual=0,maxcyc=20000000;
   initial begin
-    if (!$value$plusargs("IMEM=%s", imem_file)) begin $display("FATAL: no +IMEM"); $finish; end
-    if ($value$plusargs("MAXCYC=%d", maxcyc)) ;
-    for (i = 0; i < 8192; i = i + 1) begin dut.imem[i] = 32'h0000_0013; dut.dram[i] = 32'h0; end
-    $display("[TB] Loading IMEM from: %s", imem_file);
-    $readmemh(imem_file, dut.imem);
-    rst = 1'b1; repeat (4) @(posedge clk); rst = 1'b0;
-    $display("[TB] Reset released (maxcyc=%0d)", maxcyc);
+    if(!$value$plusargs("IMEM=%s",imem_file)) begin $display("FATAL no +IMEM"); $finish; end
+    if($value$plusargs("TRACE=%d",trace)) ;
+    if($value$plusargs("MAXCYC=%d",maxcyc)) ;
+    for(i=0;i<8192;i=i+1) begin dut.imem[i]=32'h13; dut.dram[i]=0; end
+    $display("[TB] Loading IMEM: %s",imem_file); $readmemh(imem_file,dut.imem);
+    rst=1; repeat(4) @(posedge clk); rst=0; $display("[TB] Reset released");
   end
 
-  always @(posedge clk) if (!rst) begin
+  always @(posedge clk) if(!rst) begin
     dut.dram[8191] <= cycle;
-    if (dut.sb_busy_mask != 0) max_busy <= dut.sb_busy_mask;
-    if (dut.dmem_we && dut.dmem_addr == 32'h1000_0000) begin
-      $write("%c", dut.dmem_wdata[7:0]);
+    if(dut.dwe && dut.daddr == 32'h1000_0000) begin
+      $write("%c", dut.dwdata[7:0]);
       $fflush();
     end
+    if(rAv) begin n_ret++; if(trace) $display("RETIRE pc=%08x instr=%08x rdwe=%0d rd=%0d rdval=%08x",rApc,rAin,rArw,rArd,rAval); end
+    if(rBv) begin n_ret++; n_dual++; if(trace) $display("RETIRE pc=%08x instr=%08x rdwe=%0d rd=%0d rdval=%08x",rBpc,rBin,rBrw,rBrd,rBval); end
   end
 
   always @(posedge clk) begin
-    if (!rst) cycle <= cycle + 1;
-    if (!rst && rv) n_ret <= n_ret + 1;
-    if (tohost_we) begin
-      $display("[TB] tohost = 0x%08x at cycle %0d", tohost, cycle);
-      $display("[TB] retired = %0d", n_ret);
-      $display("[TB] scoreboard: max busy mask seen = 0x%08x, OoO retires = %0d",
-               max_busy, dut.sb_ooo_count);
-      if (tohost == 32'd1 && (dut.sb_ooo_count != 0 || max_busy != 0 || cycle > 100000))
-        $display("[TB] PASS");
-      else if (tohost == 32'd1)
-        $display("[TB] FAIL (PASS code but scoreboard inactive: busy=0x%08x ooo=%0d)",
-                 max_busy, dut.sb_ooo_count);
-      else
-        $display("[TB] FAIL (code %0d)", tohost);
+    if(!rst) cycle<=cycle+1;
+    if(tohost_we) begin
+      $display("[TB] tohost write: 0x%08x at cycle %0d",tohost,cycle);
+      $display("[TB] retired=%0d  dual-issued pairs=%0d",n_ret,n_dual);
+      if(tohost==32'd1) $display("[TB] PASS"); else $display("[TB] FAIL (code %0d)",tohost);
       $finish;
     end
-    if (cycle > maxcyc) begin $display("[TB] TIMEOUT at cycle %0d (maxcyc=%0d) pc=0x%08x instr=0x%08x", cycle, maxcyc, rpc, rins); $finish; end
+    if(cycle>maxcyc) begin $display("[TB] TIMEOUT"); $finish; end   // configurable timeout
   end
 endmodule

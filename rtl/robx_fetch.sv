@@ -1,0 +1,355 @@
+// ============================================================================
+// robx_fetch.sv - fetch of ROBX: two instructions per cycle from a clocked memory.
+//
+//   F1  reads a block of two neighbouring words. The next block follows from the predictor
+//       alone: the target of the first predicted transfer in the block, or the next 8 bytes.
+//       What the block contains is not looked at, so nothing but the predictor lies between
+//       two memory accesses.
+//   HB  halfword buffer (8 entries) behind the memory outputs.
+//   F2  cuts up to two instructions of 16 or 32 bits out of the buffer, expands them, and
+//       puts them into a queue of four. Decode takes one or two from its head.
+//
+// The predictor (one target entry per word and one 2-bit gshare counter per word, in block
+// RAM) is read with the addresses of the instruction memory. An entry belongs to the LAST
+// halfword of the branch or jump, so everything up to it is fetched before the target.
+// The core checks every prediction; a wrong, stale or aliased entry costs time, never
+// correctness. An entry that would cut a 32-bit instruction in two makes the stage fetch
+// that instruction again without prediction.
+// ============================================================================
+`include "robx_pkg.sv"
+
+module robx_fetch
+  import robx_pkg::*;
+#(
+  parameter logic [31:0] RESET_PC = 32'h0000_0000,
+  parameter bit          RVC_PAIR = 1'b1,   // a 16-bit instruction can be one of the two
+  parameter int unsigned BTB_BITS = 9,      // index bits of each of the two target banks
+  parameter int unsigned BTB_TAG  = 8
+)(
+  input  logic        clk,
+  input  logic        rst,
+  input  logic        ce,                   // 0: the core stands still (memory wait)
+  output logic [31:0] imem_addr_e,          // address of an even word (bit 2 = 0)
+  output logic [31:0] imem_addr_o,          // address of an odd word  (bit 2 = 1)
+  input  logic [31:0] imem_rdata_e,         // one clock later
+  input  logic [31:0] imem_rdata_o,
+  // correction from the core, from registers; high in the first cycle after reset
+  input  logic        rdr,
+  input  logic [31:1] rdr_tgt,
+  // queue head
+  output logic        q0_valid, q1_valid,
+  output qent_t       q0, q1,
+  input  logic [1:0]  pop,                  // instructions taken this cycle
+  output logic [31:1] f_pc,                 // next instruction that is not yet in the queue
+  // training, from registers: the control transfer that left execute
+  input  logic        t_en,
+  input  logic [31:1] t_pc,
+  input  logic        t_comp,               // it is a 16-bit instruction
+  input  logic [1:0]  t_type,               // BT_NONE removes the entry
+  input  logic        t_call,
+  input  logic        t_cond,               // conditional branch: counter and history
+  input  logic        t_taken,
+  input  logic [31:1] t_tgt,
+  input  logic [BHTW-1:0] t_bidx,
+  input  logic [1:0]  t_ctr,
+  // return stack as execute sees it: one cycle after a call or return left X
+  input  logic        x_push, x_pop,
+  input  logic [31:1] x_link
+);
+  // An address comes with the index of the even word to read for it (te, the word itself or
+  // the one after it), so that no adder lies between a prediction and the memories.
+  function automatic logic [31:3] evn(input logic [31:1] a); evn = a[31:3] + {28'd0, a[2]}; endfunction
+  localparam int unsigned EW = 2 + 1 + 1 + BTB_TAG + 31 + 29;   // 72 bits
+  typedef struct packed {
+    logic [1:0]         typ;
+    logic               call;
+    logic               hw;                 // the instruction ends in the upper half of the word
+    logic [BTB_TAG-1:0] tag;
+    logic [31:1]        tgt;
+    logic [31:3]        te;
+  } bent_t;
+
+  // ==========================================================================
+  // F1 : block on the memory outputs, next block
+  // ==========================================================================
+  logic [31:1] pc_q;                        // first halfword of the block
+  logic        blk_v, nopred;               // the outputs hold a block; do not predict in it
+  logic        irdr;                        // fetch again from pc_a (see bad0)
+  logic [31:1] pc_a;                        // next instruction to cut out of the buffer
+  wire [29:0] wa = pc_q[31:2];
+  wire        p0 = pc_q[1];
+  wire        b0 = wa[0];
+  wire [28:0] h  = wa[29:1];
+  wire [28:0] h1 = h + 29'd1;
+  wire [28:0] h2 = h + 29'd2;
+  wire [29:0] wa1 = b0 ? {h1, 1'b0} : {h, 1'b1};      // word after wa
+  wire [29:0] wa2 = {h1, b0};
+  wire [28:0] hb = b0 ? h1 : h, hb1 = b0 ? h2 : h1;   // even index of the words wa and wa2; h1 is that of wa1
+
+  bent_t bt_e, bt_o;                         // entries of the even and the odd word
+  logic [1:0] bh_e, bh_o;
+  logic [BHTW-1:0] bix_e_q, bix_o_q;         // counter addresses that were read
+  bent_t ent0, ent1;
+  assign ent0 = b0 ? bt_o : bt_e;
+  assign ent1 = b0 ? bt_e : bt_o;
+  wire [1:0] ctr0 = b0 ? bh_o : bh_e, ctr1 = b0 ? bh_e : bh_o;
+  wire [BHTW-1:0] bix0 = b0 ? bix_o_q : bix_e_q, bix1 = b0 ? bix_e_q : bix_o_q;
+  // each bank compares its tag with the index that was read, kept in a register
+  logic [BTB_TAG-1:0] tag_e_q, tag_o_q;
+  wire me = (bt_e.tag == tag_e_q), mo = (bt_o.tag == tag_o_q);
+
+  logic [59:0] ras [0:7];                    // {address, even index}
+  logic [31:1] ras_top;
+  logic [31:3] ras_te;
+  logic [2:0]  fptr, xptr;
+  logic [3:0]  fcnt, xcnt;
+  wire         ras_ok = (fcnt != 4'd0);
+  function automatic logic tk(input logic [1:0] typ, input logic [1:0] ctr, input logic rok);
+    tk = (typ == BT_JUMP) || (typ == BT_RET && rok) || (typ == BT_BRANCH && ctr[1]);
+  endfunction
+  // the first word counts only from the halfword at which the block starts
+  wire tke = !nopred && me && tk(bt_e.typ, bh_e, ras_ok) && (b0 || bt_e.hw || !p0);
+  wire tko = !nopred && mo && tk(bt_o.typ, bh_o, ras_ok) && (!b0 || bt_o.hw || !p0);
+  wire tw0 = b0 ? tko : tke;
+  wire tw1 = !tw0 && (b0 ? tke : tko);
+  wire tkn = tke || tko;
+  wire [1:0] klast = tw0 ? {1'b0, ent0.hw} : tw1 ? {1'b1, ent1.hw} : 2'd3;   // last halfword to use
+
+  logic [3:0] hcnt;                          // halfwords in the buffer
+  logic [2:0] tcnt;                          // targets in the list
+  wire accept = blk_v && !rdr && !irdr && (hcnt <= 4'd4) && (tcnt <= 3'd3);
+
+  wire [31:3] tw0_te  = (ent0.typ == BT_RET) ? ras_te  : ent0.te,  tw1_te  = (ent1.typ == BT_RET) ? ras_te  : ent1.te;
+  // Next block. Without a prediction (correction, own correction, the same block again, next
+  // 8 bytes) it follows from registers. Four select lines then choose between that, the
+  // entry of the even or odd word, and the return stack.
+  wire [31:1] cor   = rdr ? rdr_tgt : pc_a;
+  wire        fix   = rdr || irdr;
+  wire [28:0] n_ei  = fix ? evn(cor)  : accept ? hb1 : hb;
+  wire [28:0] n_oi  = fix ? cor[31:3] : accept ? h1  : h;
+  wire use_e = accept && tke && (!b0 || !tko);         // the earlier word wins
+  wire use_o = accept && tko && ( b0 || !tke);
+  wire s_e = use_e && (bt_e.typ != BT_RET);
+  wire s_o = use_o && (bt_o.typ != BT_RET);
+  wire s_r = (use_e && bt_e.typ == BT_RET) || (use_o && bt_o.typ == BT_RET);
+  wire s_n = !(accept && tkn);
+  function automatic logic [28:0] pick(input logic e, o, r, n, input logic [28:0] ce, co, cr, cn);
+    pick = ({29{e}} & ce) | ({29{o}} & co) | ({29{r}} & cr) | ({29{n}} & cn);
+  endfunction
+  wire [28:0] ei = pick(s_e, s_o, s_r, s_n, bt_e.te,        bt_o.te,        ras_te,        n_ei);
+  wire [28:0] oi = pick(s_e, s_o, s_r, s_n, bt_e.tgt[31:3], bt_o.tgt[31:3], ras_top[31:3], n_oi);
+  wire [31:1] tw_tgt = s_r ? ras_top : s_e ? bt_e.tgt : bt_o.tgt;          // the target, if one is predicted
+  assign imem_addr_e = {ei, 3'b000};
+  assign imem_addr_o = {oi, 3'b100};
+  always_ff @(posedge clk) begin
+    if (rst) begin
+      pc_q <= RESET_PC[31:1]; blk_v <= 1'b0; nopred <= 1'b0;
+    end else if (ce) begin
+      blk_v <= 1'b1;
+      if (fix || accept) nopred <= irdr && !rdr;
+      pc_q  <= fix ? cor : !accept ? pc_q : tkn ? tw_tgt : {wa2, 1'b0};
+    end
+  end
+
+  // ---- predictor memories -------------------------------------------------------------
+  logic [BHTW-1:0] ghist;
+  // the history is mixed in before the selection, not behind it
+  wire [28:0] gh = 29'(ghist);
+  wire [28:0] bix_ew = pick(s_e, s_o, s_r, s_n, bt_e.te ^ gh,        bt_o.te ^ gh,        ras_te ^ gh,        n_ei ^ gh);
+  wire [28:0] bix_ow = pick(s_e, s_o, s_r, s_n, bt_e.tgt[31:3] ^ gh, bt_o.tgt[31:3] ^ gh, ras_top[31:3] ^ gh, n_oi ^ gh);
+  wire [BHTW-1:0] bix_e = bix_ew[BHTW-1:0], bix_o = bix_ow[BHTW-1:0];
+  (* ram_style = "block" *) logic [EW-1:0] btb_e [0:(1<<BTB_BITS)-1];
+  (* ram_style = "block" *) logic [EW-1:0] btb_o [0:(1<<BTB_BITS)-1];
+  (* ram_style = "block" *) logic [1:0]    bht_e [0:(1<<BHTW)-1];
+  (* ram_style = "block" *) logic [1:0]    bht_o [0:(1<<BHTW)-1];
+  integer ii;
+  initial begin
+    for (ii = 0; ii < (1<<BTB_BITS); ii = ii + 1) begin btb_e[ii] = '0; btb_o[ii] = '0; end
+    for (ii = 0; ii < (1<<BHTW); ii = ii + 1) begin bht_e[ii] = 2'b01; bht_o[ii] = 2'b01; end
+  end
+  wire [31:1] t_end = t_pc + {30'd0, !t_comp};         // last halfword of the instruction
+  wire        t_odd = t_end[2];
+  wire [BTB_BITS-1:0] t_bix = t_end[3 +: BTB_BITS];
+  bent_t t_ent;
+  assign t_ent = '{typ: t_type, call: t_call, hw: t_end[1], tag: t_end[3 + BTB_BITS +: BTB_TAG], tgt: t_tgt, te: evn(t_tgt)};
+  wire        btb_we = ce && t_en && (t_taken || t_type == BT_NONE);
+  wire        bht_we = ce && t_en && t_cond;
+  wire [1:0]  ctr_n  = t_taken ? ((t_ctr == 2'b11) ? 2'b11 : t_ctr + 2'b01)
+                               : ((t_ctr == 2'b00) ? 2'b00 : t_ctr - 2'b01);
+  always_ff @(posedge clk) begin
+    if (btb_we && !t_odd) btb_e[t_bix] <= t_ent;
+    if (btb_we &&  t_odd) btb_o[t_bix] <= t_ent;
+    if (bht_we && !t_odd) bht_e[t_bidx] <= ctr_n;
+    if (bht_we &&  t_odd) bht_o[t_bidx] <= ctr_n;
+    if (ce) begin
+      bt_e <= btb_e[ei[BTB_BITS-1:0]];
+      bt_o <= btb_o[oi[BTB_BITS-1:0]];
+      bh_e <= bht_e[bix_e];
+      bh_o <= bht_o[bix_o];
+      bix_e_q <= bix_e;
+      bix_o_q <= bix_o;
+      tag_e_q <= ei[BTB_BITS +: BTB_TAG];
+      tag_o_q <= oi[BTB_BITS +: BTB_TAG];
+    end
+    if (rst) ghist <= '0;
+    else if (bht_we) ghist <= {ghist[BHTW-2:0], t_taken};
+  end
+
+  // ==========================================================================
+  // HB : halfwords, with the prediction that belongs to them; list of targets
+  // ==========================================================================
+  typedef struct packed {
+    logic [15:0]     d;
+    logic            tk;                    // a taken transfer ends here
+    logic [BHTW-1:0] bidx;
+    logic [1:0]      ctr;
+  } hent_t;
+  hent_t       hb_m [0:7];
+  logic [2:0]  hw_p, hr_p;                  // write and read position
+  wire [31:0]  w0 = b0 ? imem_rdata_o : imem_rdata_e;
+  wire [31:0]  w1 = b0 ? imem_rdata_e : imem_rdata_o;
+  hent_t       bin [0:3];
+  always_comb begin
+    bin[0] = '{d: w0[15:0],  tk: tkn && klast == 2'd0, bidx: bix0, ctr: ctr0};
+    bin[1] = '{d: w0[31:16], tk: tkn && klast == 2'd1, bidx: bix0, ctr: ctr0};
+    bin[2] = '{d: w1[15:0],  tk: tkn && klast == 2'd2, bidx: bix1, ctr: ctr1};
+    bin[3] = '{d: w1[31:16], tk: tkn && klast == 2'd3, bidx: bix1, ctr: ctr1};
+  end
+  wire [2:0] nb = accept ? {1'b0, klast} + 3'd1 - {2'b00, p0} : 3'd0;     // halfwords that go in
+  logic [31:1] tl [0:3];
+  logic [1:0]  tl_w, tl_r;
+  wire  [31:1] tl0 = tl[tl_r], tl1 = tl[tl_r + 2'd1];
+
+  // ==========================================================================
+  // F2 : cut out up to two instructions
+  // ==========================================================================
+  // 16-bit codes of Zcb are not part of this core: they trap like every other code that
+  // does not exist. An illegal 16-bit code goes on unexpanded, so that mtval shows it.
+  function automatic logic zcb(input logic [15:0] r);
+    zcb = (r[1:0] == 2'b00 && r[15:13] == 3'b100) || (r[1:0] == 2'b01 && r[15:10] == 6'b100111);
+  endfunction
+  hent_t r [0:3];
+  always_comb for (int k = 0; k < 4; k++) r[k] = hb_m[hr_p + 3'(k)];
+
+  wire        c0 = (r[0].d[1:0] != 2'b11);
+  logic [31:0] e0; logic e0c, e0i;
+  three_sipp_esr_rvc u_rvc0 (.instr16(r[0].d), .instr32(e0), .is_compressed(e0c), .decomp_illegal(e0i));
+  wire [31:0] i0 = c0 ? ((e0i || zcb(r[0].d)) ? {16'd0, r[0].d} : e0) : {r[1].d, r[0].d};
+  hent_t      l0; assign l0 = c0 ? r[0] : r[1];       // its last halfword
+  wire        have0 = c0 ? (hcnt != 4'd0) : (hcnt >= 4'd2);
+  wire        bad0  = !c0 && r[0].tk && (hcnt != 4'd0);
+
+  // the second one starts one or two halfwords later; both cases are prepared
+  wire        c1a = (r[1].d[1:0] != 2'b11), c1b = (r[2].d[1:0] != 2'b11);
+  wire        c1  = c0 ? c1a : c1b;
+  logic [31:0] i1; logic ok1;
+  hent_t      l1; assign l1 = c0 ? (c1a ? r[1] : r[2]) : (c1b ? r[2] : r[3]);
+  generate if (RVC_PAIR) begin : g_pair
+    logic [31:0] e1a, e1b; logic e1ac, e1ai, e1bc, e1bi;
+    three_sipp_esr_rvc u_rvc1a (.instr16(r[1].d), .instr32(e1a), .is_compressed(e1ac), .decomp_illegal(e1ai));
+    three_sipp_esr_rvc u_rvc1b (.instr16(r[2].d), .instr32(e1b), .is_compressed(e1bc), .decomp_illegal(e1bi));
+    assign i1  = c0 ? (c1a ? ((e1ai || zcb(r[1].d)) ? {16'd0, r[1].d} : e1a) : {r[2].d, r[1].d})
+                    : (c1b ? ((e1bi || zcb(r[2].d)) ? {16'd0, r[2].d} : e1b) : {r[3].d, r[2].d});
+    assign ok1 = 1'b1;
+  end else begin : g_nopair
+    assign i1  = {r[3].d, r[2].d};
+    assign ok1 = !c0 && !c1b;
+  end endgenerate
+  wire [2:0] len01 = 3'd2 + {2'b00, !c0} + {2'b00, !c1};
+  wire       have1 = (hcnt >= {1'b0, len01}) && ok1;
+  wire       bad1  = !c1 && (c0 ? r[1].tk : r[2].tk);
+
+  // ---- queue: the two oldest instructions are always in ent[0] and ent[1] -------------
+  qent_t      ent [0:3];
+  logic [2:0] cnt;
+  wire push0 = !rdr && !irdr && have0 && !bad0 && (cnt <= 3'd3);
+  wire push1 = push0 && have1 && !bad1 && (cnt <= 3'd2);
+  assign q0 = ent[0];
+  assign q1 = ent[1];
+  assign q0_valid = (cnt != 3'd0);
+  assign q1_valid = (cnt >= 3'd2);
+  // addresses: the second instruction follows the first, or is the target of it
+  wire [31:1] pa1 = pc_a + 31'd1, pa2 = pc_a + 31'd2, pa3 = pc_a + 31'd3, pa4 = pc_a + 31'd4;
+  wire [31:1] ta1 = tl0 + 31'd1, ta2 = tl0 + 31'd2;
+  wire [31:1] pc1 = l0.tk ? tl0 : c0 ? pa1 : pa2;
+  wire [31:1] pt1 = l0.tk ? tl1 : tl0;                 // predicted target of the second
+  wire [31:1] pe1 = l0.tk ? (c1 ? ta1 : ta2) : (len01 == 3'd2) ? pa2 : (len01 == 3'd3) ? pa3 : pa4;
+  assign f_pc = pc_a;
+  qent_t n_i0, n_i1;
+  always_comb begin
+    n_i0 = '{instr: i0, pc: pc_a, comp: c0, ptaken: l0.tk, ptgt: tl0, bidx: l0.bidx, ctr: l0.ctr};
+    n_i1 = '{instr: i1, pc: pc1,  comp: c1, ptaken: l1.tk, ptgt: pt1, bidx: l1.bidx, ctr: l1.ctr};
+  end
+  // place i after 0, 1 or 2 instructions have left; the late signal pop selects last
+  function automatic qent_t place(input int i, input logic [2:0] c, input qent_t held, a, b);
+    place = (3'(i) < c) ? held : (3'(i) == c) ? a : b;
+  endfunction
+  always_ff @(posedge clk) begin
+    if (rst || rdr) cnt <= 3'd0;
+    else if (ce)    cnt <= cnt + {2'b0, push0} + {2'b0, push1} - {1'b0, pop};
+    if (ce) for (int i = 0; i < 4; i++)
+      ent[i] <= pop[1] ? place(i + 2, cnt, (i < 2) ? ent[(i + 2) & 3] : n_i0, n_i0, n_i1)
+              : pop[0] ? place(i + 1, cnt, (i < 3) ? ent[(i + 1) & 3] : n_i0, n_i0, n_i1)
+              :          place(i,     cnt, ent[i], n_i0, n_i1);
+  end
+
+  // ---- buffer and list pointers ----------------------------------------------------------
+  wire [2:0] hpop = push1 ? len01 : push0 ? (c0 ? 3'd1 : 3'd2) : 3'd0;
+  wire [1:0] tpop = {1'b0, push0 && l0.tk} + {1'b0, push1 && l1.tk};
+  always_ff @(posedge clk) begin
+    if (rst) begin
+      hw_p <= '0; hr_p <= '0; hcnt <= '0; tl_w <= '0; tl_r <= '0; tcnt <= '0; irdr <= 1'b0; pc_a <= RESET_PC[31:1];
+    end else if (ce) begin
+      irdr <= bad0 && !fix && (cnt <= 3'd3);
+      if (fix) begin
+        hw_p <= '0; hr_p <= '0; hcnt <= '0; tl_w <= '0; tl_r <= '0; tcnt <= '0; pc_a <= cor;
+      end else begin
+        hw_p <= hw_p + nb; hr_p <= hr_p + hpop; hcnt <= hcnt + {1'b0, nb} - {1'b0, hpop};
+        if (accept && tkn) tl_w <= tl_w + 2'd1;
+        tl_r <= tl_r + tpop; tcnt <= tcnt + {2'b00, accept && tkn} - {1'b0, tpop};
+        if (push1)      pc_a <= l1.tk ? pt1 : pe1;
+        else if (push0) pc_a <= pc1;
+      end
+    end
+    // position j takes halfword j - hw_p + p0 of the block; what lies behind the end is overwritten
+    if (ce && accept) begin
+      for (int j = 0; j < 8; j++) begin
+        automatic logic [2:0] o = 3'(j) - hw_p;
+        automatic logic [2:0] s = o + {2'b00, p0};
+        if (o < nb) hb_m[j] <= bin[s[1:0]];
+      end
+      tl[tl_w] <= tw_tgt;
+    end
+  end
+
+  // ---- return stack ----------------------------------------------------------------------
+  // F1 pushes and pops as it predicts; execute keeps the pointer of the instructions that
+  // really ran and writes their return addresses too. A correction restores the pointer.
+  wire f_push = accept && ((tw0 && ent0.call) || (tw1 && ent1.call));
+  wire f_pop  = accept && ((tw0 && ent0.typ == BT_RET) || (tw1 && ent1.typ == BT_RET)) && !f_push;
+  // the halfword after the call
+  wire [31:1] f_link = (klast == 2'd0) ? {wa, 1'b1} : (klast == 2'd1) ? {wa1, 1'b0} : (klast == 2'd2) ? {wa1, 1'b1} : {wa2, 1'b0};
+  wire [31:3] f_le   = (klast == 2'd0) ? hb : (klast == 2'd3) ? hb1 : h1;
+  wire [2:0] fbelow = fptr - 3'd2;
+  wire       xpop_ok = x_pop && !x_push && (xcnt != 4'd0);
+  wire [2:0] xptr_n  = x_push ? xptr + 3'd1 : xpop_ok ? xptr - 3'd1 : xptr;
+  wire [3:0] xcnt_n  = x_push ? ((xcnt != 4'd8) ? xcnt + 4'd1 : xcnt) : xpop_ok ? xcnt - 4'd1 : xcnt;
+  wire [2:0] xtop    = xptr_n - 3'd1;
+  always_ff @(posedge clk) begin
+    if (ce && f_push) ras[fptr] <= {f_link, f_le};
+    if (ce && x_push) ras[xptr] <= {x_link, evn(x_link)};
+    if (rst) begin
+      fptr <= '0; fcnt <= '0; xptr <= '0; xcnt <= '0; ras_top <= '0; ras_te <= '0;
+    end else if (ce) begin
+      xptr <= xptr_n; xcnt <= xcnt_n;
+      if (rdr) begin
+        // the correction and the report of the instruction that caused it arrive together
+        fptr <= xptr_n; fcnt <= xcnt_n; {ras_top, ras_te} <= x_push ? {x_link, evn(x_link)} : ras[xtop];
+      end else if (f_push) begin
+        ras_top <= f_link; ras_te <= f_le; fptr <= fptr + 3'd1; if (fcnt != 4'd8) fcnt <= fcnt + 4'd1;
+      end else if (f_pop) begin
+        {ras_top, ras_te} <= ras[fbelow]; fptr <= fptr - 3'd1; fcnt <= fcnt - 4'd1;
+      end
+    end
+  end
+endmodule

@@ -1,19 +1,6 @@
 // ============================================================================
-// robx_soc.sv — "ROBX": the scoreboarded core.
-//
-// ROBX is the OR5 family's OUT-OF-ORDER-groundwork class. Its DISTINCT
-// core (robx_core, NOT three_sipp_esr_core) is a from-scratch RV32IM pipeline with
-// a Thornton-style hazard SCOREBOARD: a per-architectural-register busy vector
-// gates issue, and long-latency mul/div instructions RETIRE OUT OF PROGRAM
-// ORDER relative to the younger independent ALU ops that overtake them.
-//
-// The robx_ooo MMIO block now MIRRORS the core's real scoreboard: the busy
-// bitmask and the count of out-of-order retirements are read straight from the
-// core (they are also exposed as in-pipeline custom instructions SBSNAP/SBOOO/
-// SBBUSY). This is genuine OoO observability, not a placeholder.
-//
-// Address map (family-consistent):  IMEM @0 · OOO @0x1000_0000 · tohost
-// @0x2000_0000 · DRAM @0x8000_0000.
+// robx_soc.sv - simulation SoC for ROBX: clocked memories. The instruction memory returns
+// one even and one odd word per cycle; the data port reads and writes one word.
 // ============================================================================
 `include "three_sipp_esr_pkg.sv"
 
@@ -22,113 +9,53 @@ module robx_soc
 #(
   parameter int unsigned IMEM_WORDS = 8192,
   parameter int unsigned DRAM_WORDS = 8192,
-  parameter logic [XLEN-1:0] OOO_BASE    = 32'h1000_0000,
-  parameter logic [XLEN-1:0] TOHOST_ADDR = 32'h2000_0000,
-  parameter logic [XLEN-1:0] DRAM_BASE   = 32'h8000_0000
+  parameter logic [XLEN-1:0] DRAM_BASE   = 32'h8000_0000,
+  parameter logic [XLEN-1:0] TOHOST_ADDR = 32'h2000_0000
 )(
-  input  logic              clk,
-  input  logic              rst,
-  output logic [XLEN-1:0]   tohost,
-  output logic              tohost_we,
-  output logic              retire_valid,
-  output logic [XLEN-1:0]   retire_pc,
-  output logic [XLEN-1:0]   retire_instr,
-  output logic              retire_rd_we,
-  output logic [4:0]        retire_rd,
-  output logic [XLEN-1:0]   retire_rd_val
+  input  logic clk, rst,
+  output logic [XLEN-1:0] tohost, output logic tohost_we,
+  output logic retA_valid, output logic [XLEN-1:0] retA_pc, retA_instr,
+  output logic retA_rd_we, output logic [4:0] retA_rd, output logic [XLEN-1:0] retA_val,
+  output logic retB_valid, output logic [XLEN-1:0] retB_pc, retB_instr,
+  output logic retB_rd_we, output logic [4:0] retB_rd, output logic [XLEN-1:0] retB_val
 );
+  localparam int IAW = $clog2(IMEM_WORDS), DAW = $clog2(DRAM_WORDS);
   logic [XLEN-1:0] imem [0:IMEM_WORDS-1];
   logic [XLEN-1:0] dram [0:DRAM_WORDS-1];
 
-  logic [XLEN-1:0] imem_addr, imem_rdata;
-  logic [XLEN-1:0] dmem_addr, dmem_wdata, dmem_rdata;
-  logic            dmem_re, dmem_we;
-  logic [3:0]      dmem_be;
+  logic [XLEN-1:0] iaddr_e, iaddr_o, irdata_e, irdata_o, raddr, waddr, dwdata, drdata;
+  logic dre, dwe; logic [3:0] dbe;
 
-  // ---- DISTINCT scoreboarded + ROB core (robx_core, from-scratch RV32IM) ---
-  logic [31:0] sb_busy_mask, sb_ooo_count, rob_occupancy, rob_commit_id;
-  robx_core u_core (
-    .clk(clk), .rst(rst),
-    .imem_addr(imem_addr), .imem_rdata(imem_rdata),
-    .dmem_addr(dmem_addr), .dmem_re(dmem_re), .dmem_we(dmem_we),
-    .dmem_be(dmem_be), .dmem_wdata(dmem_wdata), .dmem_rdata(dmem_rdata),
-    .retire_valid(retire_valid), .retire_pc(retire_pc),
-    .retire_instr(retire_instr), .retire_rd_we(retire_rd_we),
-    .retire_rd(retire_rd), .retire_rd_val(retire_rd_val),
-    .sb_busy_mask(sb_busy_mask), .sb_ooo_count(sb_ooo_count),
-    .rob_occupancy(rob_occupancy), .rob_commit_id(rob_commit_id)
-  );
+  robx_core u_core (.clk(clk), .rst(rst),
+    .imem_addr_e(iaddr_e), .imem_addr_o(iaddr_o), .imem_rdata_e(irdata_e), .imem_rdata_o(irdata_o),
+    .dmem_raddr(raddr), .dmem_re(dre), .dmem_rready(1'b1), .dmem_rsoon(dre), .dmem_rdata(drdata),
+    .dmem_waddr(waddr), .dmem_we(dwe), .dmem_be(dbe), .dmem_wdata(dwdata), .dmem_wready(1'b1),
+    .imem_stall(1'b0), .imem_en(), .irq_timer(irq_lines[0]), .irq_soft(irq_lines[1]), .irq_ext(irq_lines[2]),
+    .retA_valid(retA_valid), .retA_pc(retA_pc), .retA_instr(retA_instr),
+    .retA_rd_we(retA_rd_we), .retA_rd(retA_rd), .retA_val(retA_val),
+    .retB_valid(retB_valid), .retB_pc(retB_pc), .retB_instr(retB_instr),
+    .retB_rd_we(retB_rd_we), .retB_rd(retB_rd), .retB_val(retB_val),
+    .sb_busy_mask(), .sb_ooo_count(), .rob_late(), .rob_occupancy(), .rob_commit_id());
 
-  wire [$clog2(IMEM_WORDS)-1:0] imem_idx = imem_addr[$clog2(IMEM_WORDS)+1:2];
-  assign imem_rdata = imem[imem_idx];
-
-  // ==========================================================================
-  // robx_ooo — scoreboard observability block  (base 0x1000_0000)
-  //   +0x00 R  capid       — 0x4F4F_0001 ("OO" v1): advertises the OoO class
-  //   +0x04 R  robdepth    — depth of the reorder window (placeholder = 64)
-  //   +0x08 R  retired     — count of instructions retired so far
-  //   +0x0C W  ctrl        — write 0 clears the retire counter (checkpoint)
-  //   +0x10 R  busymask    — LIVE scoreboard register busy vector (from core)
-  //   +0x14 R  ooocount    — LIVE count of OUT-OF-ORDER (mul/div) retirements
-  //
-  // busymask and ooocount read the DISTINCT core's real scoreboard, the same
-  // state surfaced in-pipeline by the SBSNAP / SBOOO custom instructions.
-  // ==========================================================================
-  localparam logic [31:0] CAP_ID   = 32'h4F4F_0001;   // "OO" + version 1
-  localparam logic [31:0] ROB_DEPTH = 32'd64;         // placeholder ROB window
-  logic [31:0] retired_cnt;                            // committed-instr counter
-
-  wire [4:0]  ooo_off = dmem_addr[4:0];
-  wire        in_ooo  = (dmem_addr[31:16] == OOO_BASE[31:16]);
-  wire [31:0] ooo_rdata =
-        (ooo_off == 5'h00) ? CAP_ID       :
-        (ooo_off == 5'h04) ? ROB_DEPTH    :
-        (ooo_off == 5'h08) ? retired_cnt  :
-        (ooo_off == 5'h10) ? sb_busy_mask :
-        (ooo_off == 5'h14) ? sb_ooo_count : 32'h0;
-
-  // ---- memory decode -------------------------------------------------------
-  wire in_dram = (dmem_addr >= DRAM_BASE) && (dmem_addr < DRAM_BASE + DRAM_WORDS*4);
-  wire [$clog2(DRAM_WORDS)-1:0] dram_idx =
-        dmem_addr[$clog2(DRAM_WORDS)+1:2] - DRAM_BASE[$clog2(DRAM_WORDS)+1:2];
-  wire in_imem = (dmem_addr < IMEM_WORDS*4);
-  wire [$clog2(IMEM_WORDS)-1:0] imem_didx = dmem_addr[$clog2(IMEM_WORDS)+1:2];
-
-  assign dmem_rdata = in_dram ? dram[dram_idx]
-                    : in_ooo  ? ooo_rdata
-                    : in_imem ? imem[imem_didx] : 32'h0;
-
-  logic            tohost_we_r;
-  logic [XLEN-1:0] tohost_r;
-  assign tohost    = tohost_r;
-  assign tohost_we = tohost_we_r;
-
-  wire [XLEN-1:0] cur_word = dram[dram_idx];
-  wire [XLEN-1:0] merged_word = {
-    dmem_be[3] ? dmem_wdata[31:24] : cur_word[31:24],
-    dmem_be[2] ? dmem_wdata[23:16] : cur_word[23:16],
-    dmem_be[1] ? dmem_wdata[15:8]  : cur_word[15:8],
-    dmem_be[0] ? dmem_wdata[7:0]   : cur_word[7:0]
-  };
-
-  // ctrl write of 0 clears the retire counter
-  wire ctrl_clear = dmem_we && in_ooo && (ooo_off == 5'h0C) && (dmem_wdata == 32'h0);
-
+  wire in_dram = (raddr >= DRAM_BASE) && (raddr < DRAM_BASE + DRAM_WORDS*4);
+  wire wr_dram = (waddr >= DRAM_BASE) && (waddr < DRAM_BASE + DRAM_WORDS*4);
+  wire in_imem = (raddr < IMEM_WORDS*4);
+  wire [DAW-1:0] dramidx = raddr[DAW+1:2], dwidx = waddr[DAW+1:2];
+  wire [IAW-1:0] didx    = raddr[IAW+1:2];
+  // test device: a write to TOHOST_ADDR + 16 sets the interrupt lines {external, software, timer}
+  logic [2:0] irq_lines;
+  logic twe; logic [XLEN-1:0] tr; assign tohost = tr; assign tohost_we = twe;
   always_ff @(posedge clk) begin
-    tohost_we_r <= 1'b0;
-    if (rst) begin
-      retired_cnt <= 32'h0;
-    end else begin
-      // retire counter tracks committed instructions (placeholder ROB commit)
-      if (ctrl_clear)          retired_cnt <= 32'h0;
-      else if (retire_valid)   retired_cnt <= retired_cnt + 32'h1;
-
-      if (dmem_we) begin
-        if (in_dram) dram[dram_idx] <= merged_word;
-        else if (dmem_addr == TOHOST_ADDR) begin
-          tohost_r <= dmem_wdata; tohost_we_r <= 1'b1;
-        end
-      end
+    irdata_e <= imem[iaddr_e[IAW+1:2]];
+    irdata_o <= imem[iaddr_o[IAW+1:2]];
+    drdata   <= in_dram ? dram[dramidx] : in_imem ? imem[didx] : 32'h0;
+    twe <= 1'b0;
+    if (rst) irq_lines <= 3'd0;
+    else if (dwe && waddr == TOHOST_ADDR + 32'd16) irq_lines <= dwdata[2:0];
+    if (dwe && !rst) begin
+      if (wr_dram) begin
+        for (int i = 0; i < 4; i++) if (dbe[i]) dram[dwidx][8*i +: 8] <= dwdata[8*i +: 8];
+      end else if (waddr == TOHOST_ADDR) begin tr <= dwdata; twe <= 1'b1; end
     end
   end
 endmodule
