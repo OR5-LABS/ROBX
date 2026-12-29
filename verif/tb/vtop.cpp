@@ -1,7 +1,8 @@
 // vtop.cpp - ELF loader, 16 MB of clocked RAM (read data one cycle after the address) at
 // 0x8000_0000 and test devices. The interrupt devices drive irq_soft, irq_ext and irq_timer
 // (mtime >= mtimecmp).
-//   vtop <file.elf> [+trace=<file>] [+max=<cycles>] [+cov=<file>] [+tohost=<hex address>]
+//   vtop <file.elf> [+trace=<file>] [+max=<cycles>] [+cov=<file>] [+tohost=<hex address>] [+mtime=<n>]
+//   +mtime=<n>: mtime advances once in n clocks (default 1)
 //   +tohost: a non-zero store to this address also ends the run (value 1 = pass)
 // Devices (0xC000_0000): 000 W character   008 W exit code
 //   010/014 W set/clear software interrupt   020/030 W set/clear external interrupt
@@ -57,8 +58,8 @@ static bool load_elf(const char *fn) {
   return true;
 }
 int main(int argc, char **argv) {
-  const char *elf = nullptr, *tr = nullptr, *cov = nullptr; uint64_t max = 20000000;
-  for (int i = 1; i < argc; i++) { std::string s = argv[i]; if (s.rfind("+trace=", 0) == 0) tr = argv[i] + 7; else if (s.rfind("+max=", 0) == 0) max = strtoull(argv[i] + 5, 0, 0); else if (s.rfind("+cov=", 0) == 0) cov = argv[i] + 5; else if (s.rfind("+tohost=", 0) == 0) tohost = strtoul(argv[i] + 8, 0, 16); else elf = argv[i]; }
+  const char *elf = nullptr, *tr = nullptr, *cov = nullptr; uint64_t max = 20000000, mdiv = 1;
+  for (int i = 1; i < argc; i++) { std::string s = argv[i]; if (s.rfind("+trace=", 0) == 0) tr = argv[i] + 7; else if (s.rfind("+max=", 0) == 0) max = strtoull(argv[i] + 5, 0, 0); else if (s.rfind("+cov=", 0) == 0) cov = argv[i] + 5; else if (s.rfind("+mtime=", 0) == 0) mdiv = strtoull(argv[i] + 7, 0, 0); else if (s.rfind("+tohost=", 0) == 0) tohost = strtoul(argv[i] + 8, 0, 16); else elf = argv[i]; }
   if (!elf || !load_elf(elf)) { fprintf(stderr, "cannot load %s\n", elf ? elf : "(no file)"); return 2; }
   FILE *tf = tr ? fopen(tr, "w") : nullptr;
   VerilatedContext ctx; Vvtop t{&ctx}; uint64_t n = 0, ins = 0;
@@ -77,7 +78,7 @@ int main(int argc, char **argv) {
     if (!t.rst && ((t.imem_addr_e & 4) || !(t.imem_addr_o & 4))) { fprintf(stderr, "instruction address on the wrong port: %08x %08x\n", t.imem_addr_e, t.imem_addr_o); return 4; }
     t.clk = 1; t.eval();
     if (we) { store(da, wd, be); }
-    mtime_++;
+    if (n % mdiv == 0) mtime_++;
     t.imem_rdata_e = ie; t.imem_rdata_o = io; t.dmem_rdata = dr;
     t.irq_timer = mtime_ >= mtimecmp; t.irq_soft = sirq; t.irq_ext = eirq;
     t.clk = 0; if (n == 4) t.rst = 0; t.eval();

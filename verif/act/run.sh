@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # run.sh <vtop binary> <elf dir> <results file>   run every self-checking ELF on the RTL
-# (limits are simulated cycles and CPU seconds, never wall-clock time)
+# MTIME: clocks for one tick of mtime. (limits are simulated cycles and CPU seconds, never wall-clock time)
 set -uo pipefail
 X=$1 D=$2 R=$3; export X D
-one(){ o=$(ulimit -t 600; "$X" "$1" +max=${MAX:-8000000} ${COV:+"+cov=$COV/$(basename "$1").dat"} 2>&1); s=$?
+one(){ o=$(ulimit -t 600; "$X" "$1" +max=${MAX:-8000000} +mtime=${MTIME:-1} ${COV:+"+cov=$COV/$(basename "$1").dat"} 2>&1); s=$?
   v=FAIL; [ $s = 0 ] && grep -aq 'RVCP-SUMMARY: TEST PASSED' <<<"$o" && v=PASS; [ $s = 3 ] && v=TIMEOUT
   echo "$v ${1#$D/}"; [ $v = PASS ] || grep -a -m16 -iE 'test info|failure:|mismatching|expected|actual|bad value|instruction:|register:|xepc|xcause|xtval|xstatus|VTOP' <<<"$o" | sed 's/^/    /'; }
 export -f one
