@@ -17,6 +17,9 @@ foreach {a b} $words { puts $e $a; puts $o $b }
 close $e; close $o
 read_mem [list firmware.mem.even firmware.mem.odd]
 synth_design -top arty_top -part xc7a100tcsg324-1 -include_dirs [list $cells $rtl] -generic CLK_MHZ=$mhz
+# work with extra margin: placement, optimisation and routing see a tighter clock; the final reports do not
+set ck [get_clocks -of_objects [get_pins -hier -filter {NAME =~ *u_bufg/O}]]
+set_clock_uncertainty -setup 0.4 $ck
 opt_design -directive Explore
 place_design -directive ExtraTimingOpt
 phys_opt_design -directive AggressiveExplore
@@ -27,6 +30,7 @@ report_utilization     -file util.rpt
 report_utilization     -hierarchical -file util_hier.rpt
 report_timing_summary  -file timing.rpt
 report_timing -max_paths 30 -nworst 1 -unique_pins -file paths.rpt
+set_clock_uncertainty -setup 0 $ck
 write_checkpoint -force routed.dcp      ;# polish.tcl can go on from here
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
 set whs [get_property SLACK [get_timing_paths -max_paths 1 -hold]]
