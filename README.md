@@ -2,7 +2,7 @@
 
 # ROBX
 
-**Scoreboarded, Out-of-Order Retirement RISC-V Processor Core (RV32IM / RV64IM)**
+**Out-of-Order RV32IMAC RISC-V Core with Reorder Buffer**
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow" alt="License: MIT"/></a>
@@ -12,7 +12,7 @@
 
 </div>
 
-Independent instructions execute and complete out of program order behind long multiply and divide operations, and commit strictly in order.
+An **RV32IMAC** core written in SystemVerilog that executes instructions out of order and retires them in program order, two per cycle. No third-party RTL dependencies.
 
 ---
 
@@ -20,44 +20,71 @@ Independent instructions execute and complete out of program order behind long m
 
 | | |
 | :--- | :--- |
-| **ISA** | RV32IM (`robx_core.sv`) and RV64IM (`robx64_core.sv`), Machine-mode |
-| **Microarchitecture** | In-order issue, out-of-order execution, in-order commit |
-| **Scoreboard** | 32-bit register busy tracking with forwarding and dependency resolution |
-| **Reorder Buffer** | 16-entry ROB with precise exception/trap support (`ecall`, `ebreak`) |
-| **Memory Architecture** | Harvard: 32 KB IMEM (`0x0000_0000`), 32 KB DRAM (`0x8000_0000`) |
+| **ISA** | `RV32IMAC + Zicsr + Zifencei + Zicntr`, machine mode |
+| **Pipeline** | Two fetch stages, rename and dispatch, select, execute, result, commit |
+| **Width** | 2 instructions fetched, renamed and retired per cycle; up to 3 started per cycle |
+| **Out-of-order engine** | Register renaming, 16-entry reorder buffer, three queues of four instructions |
+| **Execution units** | 2 ALUs, 1 branch unit, 1 pipelined multiplier, 1 divider, 1 load/store unit |
+| **Memory accesses** | Store queue with forwarding by byte; up to 8 loads on the way to a slow memory |
+| **Branch Predictor** | gshare (8,192 × 2-bit) + 1,024-entry BTB, both in block RAM, + 8-entry return address stack |
+| **Memory Interface** | Two instruction words per cycle; separate read and write port for data, any answer time |
+| **Interrupts** | Machine timer, software and external |
+| **Memory Map** | 32 KB IMEM (`0x0000_0000`), 32 KB DRAM (`0x8000_0000`), Tohost (`0x2000_0000`) |
+| **Debug** | Halt, resume and register access (`-DRISCV_DEBUG`) |
+| **Formal** | Dual-channel RISC-V Formal Interface (`-DRISCV_FORMAL`) |
 | **Target FPGA** | Digilent Arty A7-100T (`xc7a100tcsg324-1`) |
 
 ---
 
 ## Features
 
-- **Latency tolerance:** independent integer instructions continue while a multiply or divide is in flight
-- **Misaligned loads and stores** complete in hardware in two cycles, without a trap
-- **64-bit variant:** `robx64_core` is experimental
-- **Verification port:** RISC-V Formal Interface (RVFI) trace
+- **Out-of-order start:** an instruction starts when its operands are ready; a load, multiply or divide holds up only what needs its result
+- **Precise state:** instructions retire in program order; traps and interrupts see an exact machine state
+- **Reorder buffer instructions:** six custom instructions show the registers in flight, the occupancy and the out-of-order completions to software
+- **Loads and stores:** misaligned ones complete in hardware, without a trap; a load takes its bytes from waiting stores
+- **Devices:** accesses to device regions happen once and in program order
+- **Counters:** `mcycle` and `minstret`, 64 bits wide
+- **Traps:** illegal and reserved encodings, accesses to missing or read-only CSRs, misaligned atomics
 
 ---
 
-## Resource Utilization
+## Performance
 
-Synthesized and implemented with **AMD Vivado** for the `xc7a100tcsg324-1`.
+Measured on a Digilent Arty A7-100T at @MHZ@ MHz, code and data in on-chip block RAM, GCC 14.2.0. CoreMark uses the unmodified EEMBC sources and runs for more than 10 seconds; Dhrystone is built without inlining.
 
-| Configuration | LUTs | BRAM | DSP |
-| :--- | :---: | :---: | :---: |
-| **ROBX Core** (OOC) | 8,794 | 0 | 12 |
+| Benchmark | Score | at @MHZ@ MHz |
+| :--- | :---: | :---: |
+| CoreMark, `rv32im` | **@CM@ CoreMark/MHz** | @CMT@ CoreMark |
+| Dhrystone 2.1 | **@DH@ DMIPS/MHz** | @DHT@ DMIPS |
+
+Board logs and the steps to reproduce the scores: [fpga/arty_bench/](fpga/arty_bench/). Details: [tests.md](tests.md).
 
 ---
 
-## Benchmark Metrics
+## FPGA Implementation
 
-Measured on FPGA **Arty A7-100T**.
+Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg324-1` (slowest speed grade).
 
-| Benchmark | At 12.5 MHz |
+| | |
+| :--- | :---: |
+| Clock (timing met) | @MHZ@ MHz |
+| LUTs | @LUT@ |
+| Registers | @FF@ |
+| DSP blocks | @DSP@ |
+| Block RAM | @BRAM@, for the branch predictor |
+
+---
+
+## Verification
+
+| Method | Result |
 | :--- | :--- |
-| **CoreMark 1.0** (10 iterations) | **2.540 CoreMark/MHz** |
-| **Dhrystone 2.1** (1,000 runs) | **1.202 DMIPS/MHz** |
-
-Detailed results: **[tests.md](tests.md)**
+| RISC-V architecture tests (`riscv-arch-test`, Sail reference) | **@ACT@** |
+| Random programs compared with Spike, interrupts and random memory times included | @SPIKE@ instructions, 0 differences |
+| Upstream `riscv-tests` | 76 / 78; the other two test triggers and memory protection |
+| Debug halts at random moments | @HALT@ halts, 0 failures |
+| Planted bugs | @PLANT@ |
+| Regression suite | 6 / 6 scripts |
 
 ---
 
@@ -65,26 +92,23 @@ Detailed results: **[tests.md](tests.md)**
 
 | Tool | Version | Purpose |
 | :--- | :--- | :--- |
-| **Icarus Verilog** | 12.0 or later | Core simulation (`iverilog` / `vvp`) |
-| **Verilator** | 5.020 or later | Debug and RVFI testbenches |
-| **Python** | 3.x | Test-program builders |
-| **RISC-V GCC** | `riscv-none-elf-*` or `riscv64-unknown-elf-*` with `rv32im`/`ilp32` support | Compiling test programs |
-| **Vivado** | 2023.2 or later *(optional)* | FPGA synthesis for Digilent Arty A7-100T (xc7a100tcsg324-1) |
-
-Set `RISCV_TC=/path/to/toolchain/bin` to point at a non-`PATH` toolchain.
+| **Verilator** | 5.0 or later | Cycle-accurate C++ simulation model |
+| **Python** | 3.10 or later | Test program conversion |
+| **RISC-V GCC** | `riscv-none-elf-*` or `riscv64-unknown-elf-*` | Test programs and benchmarks |
+| **Vivado** | 2023.2 or later *(optional)* | FPGA builds |
 
 ---
 
 ## Build & Test
 
 ```bash
-./build.sh            # RV32IM SoC smoke test
-./build64.sh          # RV64IM experimental core smoke test
-./build_rob.sh        # ROB in-order commit and precise trap flush test
-./build_perf.sh       # scoreboard latency-tolerance test
-./build_rvfi.sh       # RVFI trace checker + negative control
-./run_debug.sh        # RISC-V Debug halt/resume + negative control
-./run_tests.sh        # full regression checked against tests/expected.txt
+./build.sh        # smoke test
+./build_rob.sh    # reorder buffer: out-of-order completion, in-order commit, recovery, precise trap
+./build_perf.sh   # cycle counts of a multiply and divide loop
+./build_rvfi.sh   # RVFI trace check + negative control
+./run_debug.sh    # debug halt, register access, resume + negative control
+./run_directed.sh # directed tests, one program per defect found
+./run_tests.sh    # regression checked against tests/expected.txt
 ```
 
 `make` runs the smoke test; `make help` lists the shortcuts for the other scripts.
@@ -93,13 +117,25 @@ Set `RISCV_TC=/path/to/toolchain/bin` to point at a non-`PATH` toolchain.
 
 ## Repository Layout
 
-```
+```text
 ROBX/
-├── rtl/                        robx_core / robx64_core and SoC wrappers
-├── tb/                         testbenches
-├── tests/                      regression baseline and helpers
-├── programs/                   assembly test programs
-├── shared/                     vendored leaf cells and software utilities
+├── rtl/
+│   ├── robx_pkg.sv             shared types
+│   ├── robx_fetch.sv           fetch, prediction, instruction queue
+│   ├── robx_core.sv            decode, renaming, execution, loads and stores, reorder buffer, traps
+│   ├── robx_rs.sv              one instruction queue
+│   ├── robx_alu.sv             ALU
+│   ├── robx_div.sv             divider
+│   ├── robx_csr.sv             CSR file
+│   ├── robx_regfile.sv         register file, 4 read and 2 write ports
+│   └── robx_soc.sv             SoC wrapper with IMEM/DRAM/tohost
+├── shared/three_sipp_esr/rtl/  shared package and expansion of 16-bit instructions
+├── tb/                         testbenches (smoke, reorder buffer, debug, halt, RVFI)
+├── sw/directed/                directed test programs
+├── programs/                   smoke, reorder buffer and benchmark programs
+├── tests/                      regression baseline
+├── verif/                      architecture tests, comparison with Spike, results
+├── fpga/arty_bench/            benchmarks on the Arty A7-100T
 └── docs/                       design notes
 ```
 
