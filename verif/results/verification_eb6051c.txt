@@ -1,0 +1,66 @@
+Verification results, ROBX, all in simulation
+RTL: commit eb6051c. Simulator: Verilator 5.036. Reference for the random programs: Spike 7d673bd.
+
+Certification tests (riscv-arch-test ff048d2, Sail RISC-V model 0.17.1, GCC 15.2.0-1)
+Declared: RV32IMAC, Zicsr, Zifencei, Zicntr, machine mode, timer, software and external interrupt
+                             IRQ_EN=1   IRQ_EN=0
+priv/Exceptions              7/7        7/7
+priv/Interrupts              12/12      12/12
+priv/Sm                      29/29      29/29
+rv32i/I                      39/39      39/39
+rv32i/M                      8/8        8/8
+rv32i/Zaamo                  9/9        9/9
+rv32i/Zalrsc                 2/2        2/2
+rv32i/Zca                    26/26      26/26
+rv32i/Zicntr                 2/2        2/2
+rv32i/Zicsr                  6/6        6/6
+rv32i/Zifencei               1/1        1/1
+rv32i/Zmmul                  4/4        4/4
+TOTAL                        145/145    145/145     mtime advances every second clock (MTIME=2)
+TOTAL                        144/145    144/145     mtime advances every clock (MTIME=1)
+With MTIME=1 priv/Sm/Sm_Zicntr_mtime fails in both. It stores 42 to mtime, executes fence o,i and reads time;
+time - 42 must be below 100. The core has no time register; the trap handler of the test loads mtime instead.
+That takes about 130 clocks, because CSR instructions run alone. The rate of mtime belongs to the platform.
+IRQ_EN=0: test programs generated for a core without interrupt inputs (mkconfig.py with argument 0).
+
+riscv-tests (d11abcf): 76 of 78 pass with IRQ_EN=1 and with IRQ_EN=0 (rv32ui, rv32um, rv32ua, rv32uc, rv32mi)
+  FAIL rv32mi/breakpoint   needs trigger CSRs, which this core does not have
+  FAIL rv32mi/pmpaddr      assumes physical memory protection, which this core does not have
+
+Debug halts (sw/directed/halt_stress.S, tb/tb_robx_halt.sv, +SEED=1..400): 400 patterns, 457,149 halts, 0 failures
+
+Regression (run_tests.sh): 6/6 scripts with Verilator 5.036 and GCC 14.2.0; 6/6 with Verilator 5.020 and GCC 13.2.0
+
+Random programs against Spike (verif/spike), instruction by instruction, in program order
+Compared: address, encoding, trap, destination register, stored words and their order, the RVFI report of source
+registers and next address; after each cycle mstatus, mie, mtvec, mscratch, mepc, mcause, mtval, minstret; the
+memory at the end of each program. Interrupts: same cause and return address as Spike. Three seeds in four run with
+random interrupt lines. Device regions: every read for the oldest instruction, after all older stores.
+  answers in the next cycle, seeds 4000000..4002199: 13,200,379 instructions, 349,666 traps, 595,089 interrupts,
+      2,411,574 as second of two in a cycle, 44,609,546 cycles, 0 differences
+  random answer times, seeds 4500000..4502199: 13,200,382 instructions, 348,650 traps, 610,205 interrupts,
+      2,279,092 as second of two in a cycle, 53,098,043 cycles, 0 differences
+  total 26,400,761 instructions, 0 differences
+States reached (cycles or cases, first / second run)
+  a queue has one free place and both instructions want it: queue 0 44,094 / 28,680, queue 1 60,698 / 41,002,
+      queue 2 81,788 / 53,092
+  device reads that waited for older stores or instructions: 65,648 / 68,958
+  fetch started an instruction again without prediction (irdr): 22,884 / 33,776
+Reorder buffer instructions against the reference in verif/spike/robref.h: ROBN=2, seeds 7000000..7000479 and
+  7500000..7500479: 4,800,209 instructions, 1,090,332 of them reorder buffer instructions, 0 differences; 207,142 more
+  in the two runs above
+Differences that are accepted, each counted and printed by the bench: mtvec.MODE reads 0 (direct mode only); a
+misaligned LR, SC or AMO raises the misaligned exception where Spike raises an access fault; SC fails after another
+store of the hart since LR; mcycle, mip, marchid and mhpmcounter3..6 / mhpmevent3..6 read values of the implementation.
+
+@PLANT@
+
+Fallback build 4fa3e6b (one change before eb6051c: free queue places waited for the dispatch decision), same methods,
+earlier program generator: 25,200,690 instructions and 4,800,197 instructions with 1,218,798 reorder buffer
+instructions, 0 differences.
+
+Found while the core was written, each now covered by a test that fails without the fix:
+  a load from a device register took the value of an older store from the store queue
+      (sw/directed/device_order.S; random programs with device regions)
+  a queue with exactly one free place took the younger of two instructions; never committed, found by CoreMark
+      (random programs that keep every queue full, verif/spike/gen.h, function full)

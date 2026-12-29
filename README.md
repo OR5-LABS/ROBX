@@ -79,10 +79,10 @@ Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg
 
 | Method | Result |
 | :--- | :--- |
-| RISC-V architecture tests (`riscv-arch-test`, Sail reference) | **@ACT@** |
-| Random programs compared with Spike, interrupts and random memory times included | @SPIKE@ instructions, 0 differences |
+| RISC-V architecture tests (`riscv-arch-test`, Sail reference) | **145 / 145** with `mtime` every second clock; 144 / 145 with `mtime` every clock ([reason](tests.md#3-risc-v-architecture-tests)) |
+| Random programs compared with Spike, interrupts and random memory times included | 26,400,761 instructions, 0 differences |
 | Upstream `riscv-tests` | 76 / 78; the other two test triggers and memory protection |
-| Debug halts at random moments | @HALT@ halts, 0 failures |
+| Debug halts at random moments | 457,149 halts, 0 failures |
 | Planted bugs | @PLANT@ |
 | Regression suite | 6 / 6 scripts |
 

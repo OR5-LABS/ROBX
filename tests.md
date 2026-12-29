@@ -2,7 +2,7 @@
 
 ROBX is an out-of-order RV32IMAC core with Zicsr, Zifencei and Zicntr, machine mode only. It fetches,
 renames and retires two instructions per cycle.
-All results below belong to RTL commit `@RTL@`, where nothing else is stated. Simulator: Verilator 5.036.
+All results below belong to RTL commit `eb6051c`, where nothing else is stated. Simulator: Verilator 5.036.
 
 ## 1. Summary
 
@@ -10,9 +10,9 @@ All results below belong to RTL commit `@RTL@`, where nothing else is stated. Si
 | :--- | :--- |
 | RISC-V architecture tests (`riscv-arch-test` `ff048d2`, Sail 0.17.1 reference), `mtime` advances every second clock | **145 / 145** |
 | The same with `mtime` advancing every clock | 144 / 145, see section 3 |
-| Random programs compared with Spike | @SPIKE@ instructions, 0 differences |
-| Reorder buffer instructions compared with a separate reference | @CUST@ instructions, 0 differences |
-| Debug halts at random moments | @HALT@ halts, 0 failures |
+| Random programs compared with Spike | 26,400,761 instructions, 0 differences |
+| Reorder buffer instructions compared with a separate reference | 1,090,332 instructions, 0 differences |
+| Debug halts at random moments | 457,149 halts, 0 failures |
 | Upstream `riscv-tests` (`d11abcf`) | 76 / 78, the other two test features this core does not have |
 | Repository regression (`run_tests.sh`) | 6 / 6 scripts, also with Verilator 5.020 and GCC 13.2 |
 | Planted bugs | @PLANTLONG@ |
@@ -74,9 +74,9 @@ clock, 144 of 145 pass and `Sm_Zicntr_mtime` fails: it writes `mtime` and expect
 that takes about 130 clocks, because CSR instructions run alone. The rate of `mtime` belongs to the
 platform, not to the core.
 
-The same programs built for a core without interrupts (`IRQ_EN = 0`): @ACT0@.
+The same programs built for a core without interrupts (`IRQ_EN = 0`): the same two results.
 
-Setup: [verif/](verif/). Full result: [verif/results/verification_@RTL@.txt](verif/results/verification_@RTL@.txt).
+Setup: [verif/](verif/). Full result: [verif/results/verification_eb6051c.txt](verif/results/verification_eb6051c.txt).
 
 ## 4. Comparison with Spike
 
@@ -84,12 +84,14 @@ Random programs run at the same time on the RTL and on Spike (`7d673bd`), the RI
 simulator. Every retired instruction is compared: address, encoding, trap, register result, stored
 words, next address; after every cycle also seven CSRs and `minstret`. The programs contain compressed
 code, misaligned accesses, atomics, traps, CSR accesses, interrupts, encodings that do not exist,
-self-modifying code with `FENCE.I`, device regions, and values that are used directly after they are
-produced.
+self-modifying code with `FENCE.I`, device regions, runs of instructions that keep each queue full, and
+values that are used directly after they are produced.
 
 | Run | Data memory | Instructions | Differences |
 | :--- | :--- | ---: | :---: |
-@RUNS@
+| Seeds 4000000 to 4002199 | answers in the next cycle | 13,200,379 | 0 |
+| Seeds 4500000 to 4502199 | random answer times | 13,200,382 | 0 |
+| Seeds 7000000 to 7000479 and 7500000 to 7500479, many reorder buffer instructions | both, half each | 4,800,209 | 0 |
 
 With random answer times up to eight loads are on the way at once, answers take from one to some dozens of
 cycles, writes and fetches wait at random.
@@ -102,7 +104,7 @@ specification allows both, and the bench counts these cases.
 
 **Reorder buffer instructions.** Spike does not have them. A reference written from the definitions in
 [docs/design-notes.md](docs/design-notes.md) keeps its own list of the instructions in flight and computes every
-result: @CUSTRUN@.
+result: 1,090,332 of them in the last run of the table, 0 differences. The programs mix them with divides, multiplies, loads and wrong predictions, so the values change from cycle to cycle.
 
 **Planted bugs.** @PLANTTEXT@
 
