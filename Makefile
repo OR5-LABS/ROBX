@@ -5,7 +5,7 @@
 SHELL := /usr/bin/env bash
 PYTHON ?= python3
 
-.PHONY: all sim test debug rob perf rvfi clean help
+.PHONY: all sim test debug rob perf rvfi directed clean help
 
 all: sim
 
@@ -27,6 +27,9 @@ perf:
 rvfi:
 	./build_rvfi.sh
 
+directed:
+	./run_directed.sh
+
 clean:
 	rm -rf obj_dir sim
 	rm -rf programs/build
@@ -36,8 +39,9 @@ help:
 	@echo "Targets:"
 	@echo "  make sim        - Run baseline smoke test in Verilator"
 	@echo "  make test       - Run full regression suite (run_tests.sh)"
-	@echo "  make debug      - Run RISC-V Debug Module verification suite"
-	@echo "  make rob        - Run ROB commit order and trap flush verification"
-	@echo "  make perf       - Run Scoreboard performance verification"
+	@echo "  make debug      - Check debug halt, register access and resume"
+	@echo "  make rob        - Check completion order, commit order, recovery and traps"
+	@echo "  make perf       - Print the cycle count of a multiply and divide loop"
+	@echo "  make directed   - Run the directed tests"
 	@echo "  make rvfi       - Run RISC-V Formal Interface trace verification"
 	@echo "  make clean      - Clean all build and simulation artifacts"
