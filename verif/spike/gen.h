@@ -227,7 +227,14 @@ struct Gen {
       if (k + 1 < d) { w(I(0, 1, 0, 10 + k, 0x13)); w(Jt((s32)entry[k + 1] - (s32)pc, 1)); if (R(4) == 0) w(I(1, 6, 0, 6, 0x13)); w(I(0, 10 + k, 0, 1, 0x13)); }
       if (R(2)) h(0x8082); else w(0x00008067); }
     u32 over = pc; pc = j; w(Jt(over - j, 0)); pc = over; u32 n = 1 + R(3); for (u32 i = 0; i < n; i++) { w(Jt((s32)entry[0] - (s32)pc, 1)); if (R(2)) w(I(1, 7, 0, 7, 0x13)); } }
-  void block() { if (F.rob && R(20) == 0) { nest(); return; } if (F.rob && R(12) == 0) { full(); return; } if (F.rob && F.robn < 14 && R(F.robn) == 0) { robseq(); return; } u32 k = R(40);
+  // More loads in a row than can be on the way at once, all independent of each other; now and then behind a
+  // branch that waits for a divide, so that some of them are thrown away while memory still owes the answers,
+  // and a second run follows at once. In between stores, more than the store queue holds.
+  void run() { u32 v = R(3); static const u32 f3s[] = {0, 1, 2, 2, 4, 5};
+    if (v == 0) { w(I(1 + R(3), 0, 0, 5, 0x13)); w(1u << 25 | 5 << 20 | rs() << 15 | 5 << 12 | 6 << 7 | 0x33); w(Bt(4 * (3 + R(10)), 6, 5, R(2) ? 6 : 7)); }
+    u32 n = 9 + R(8); for (u32 i = 0; i < n; i++) if (v == 2 && R(2)) w(Sw(R(64), rs(), 8, R(3))); else w(I(R(64), R(12) ? 8 : 9, f3s[R(6)], rd(), 3));
+    if (v == 0) for (u32 i = 0; i < 4 + R(8); i++) w(I(R(64), 8, f3s[R(6)], rd(), 3)); }
+  void block() { if (F.rob && R(16) == 0) { run(); return; } if (F.rob && R(20) == 0) { nest(); return; } if (F.rob && R(12) == 0) { full(); return; } if (F.rob && F.robn < 14 && R(F.robn) == 0) { robseq(); return; } u32 k = R(40);
     if (k < 16) simple(); else if (k == 16) morph(); else if (k < 21) branch(); else if (k < 23) loop(); else if (k < 25) { if (R(2)) call(); else call2(); } else if (k == 25) indirect(); else if (k == 26) selfmod(); else if (k < 29) divmix(); else if (k == 29) lrsc();
     else if (!F.csr) simple(); else if (k < 33) csr_any(); else if (k == 33) window(); else if (k == 34) w(0x30046073); else if (k == 35) w(0x10500073); else if (k < 38) xret(); else simple(); }
   // x9: with F.rob half of the programs point it into the region 1000_0000, or in front of or behind its border
