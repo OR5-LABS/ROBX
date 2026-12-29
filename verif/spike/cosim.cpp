@@ -46,6 +46,9 @@ int main(int ac, char **av) {
       if (usei && c > 300) for (int i = 0; i < 3; i++) { if (held[i] > 0) held[i]--; else if (q() % (s % 4 == 2 ? 60 : 300) == 0) held[i] = 1 + q() % (s % 4 == 3 ? 200 : 40); t.irq = (t.irq & ~(1 << i)) | (held[i] > 0) << i; }
       t.eval(); if (c < 5) continue; cyc++;
       rob.cycle(t);
+      if (t.p_age) return fail("a queue has no strict order of age"); if (t.p_an) return fail("somebody waits for an instruction without destination");
+      if (t.p_ph) seen[t.p_phx ? "plain instruction predicted as a jump, while an older branch executes" : "plain instruction predicted as a jump"]++;
+      if (t.p_nowr) seen["multiply or divide into x0 ends"]++;
       if (t.perr) return fail("memory protocol: access while the memory is busy, or an address on the wrong port");
       high &= t.irq;
       if (t.p_dev) seen[t.p_devsq ? "device read that waited for older stores or instructions" : "device read"]++;

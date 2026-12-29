@@ -172,7 +172,11 @@ struct Gen {
   // FENCE.I: 16-bit and 32-bit jumps and branches at every halfword take the place of plain instructions
   // and of each other, so the predictor holds entries of instructions that are no longer there.
   static u32 cj(s32 o) { u32 u = o; return 1 | 5 << 13 | ((u >> 11) & 1) << 12 | ((u >> 4) & 1) << 11 | ((u >> 8) & 3) << 9 | ((u >> 10) & 1) << 8 | ((u >> 6) & 1) << 7 | ((u >> 7) & 1) << 6 | ((u >> 1) & 7) << 3 | ((u >> 5) & 1) << 2; }
-  static void layout(u32 v, u32 *x) { const u32 ad = 0x00128293, na = 0x0285, np = 1; u32 q[4]; u32 b;
+  // The plain instructions are of every kind: whatever takes the place of a jump that the predictor
+  // still remembers has to be corrected.
+  void layout(u32 v, u32 *x) { const u32 np = 1; u32 q[4]; u32 b;
+    const u32 ads[] = {0x00128293, 0x00128293, I(4 * R(16), 8, 2, 5, 3), Sw(4 * R(16), 5, 8, 2), 0x025282b3, 0x0252d2b3, Cs(0x340, 2, 0, 5), I(4 * R(16), 9, 2, 5, 3)};
+    const u32 nas[] = {0x0285, 0x0285, 0x4014, 0xc014, 0x0286, 0x8a96}; const u32 ad = ads[F.rob ? R(8) : 0], na = nas[F.rob ? R(6) : 0];
     switch (v) {
     case 0: q[0] = cj(8); q[1] = np; q[2] = np; q[3] = na; break;
     case 1: b = Jt(4, 0); q[0] = ad & 65535; q[1] = ad >> 16; q[2] = b & 65535; q[3] = b >> 16; break;
@@ -190,6 +194,7 @@ struct Gen {
     li(4, 2 + R(6)); u32 top = pc; w(0x17 | 3 << 7); w(I(1, 4, 7, 5, 0x13)); u32 bq = pc; w(0);
     li(6, A[0]); li(7, A[1]); u32 jq = pc; w(0); u32 els = pc; li(6, B[0]); li(7, B[1]);
     u32 join = pc, s0 = pc; w(0); w(0); w(0x100f); if (R(2)) h(1);
+    if (F.rob) { u32 n = R(9); for (u32 i = 0; i < n; i++) { if (R(3)) w(Bt(8, 0, 0, 1)); else w(I(1, 6, 0, 6, 0x13)); } }     // rightly predicted branches right in front
     u32 L = pc; w(C[0]); w(C[1]); if (R(2)) simple(); w(I(-1, 4, 0, 4, 0x13)); w(Bt((s32)top - (s32)pc, 4, 0, 1)); u32 e = pc;
     pc = bq; w(Bt(els - bq, 5, 0, 0)); pc = jq; w(Jt(join - jq, 0)); pc = s0; w(Sw(L - top, 6, 3, 2)); w(Sw(L - top + 4, 7, 3, 2)); pc = e; }
   // a function that lies in front of its call: the return lands in ordinary code, not on a jump.

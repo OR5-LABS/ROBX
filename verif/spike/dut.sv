@@ -21,6 +21,8 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
   output wire [31:0] c_mstatus, c_mie, c_mtvec, c_mscratch, c_mepc, c_mcause, c_mtval, output wire [63:0] c_minstret,
   output logic       perr,                        // the core broke the memory protocol
   output wire        irdr,                        // fetch starts an instruction again
+  output wire        p_ph, p_phx,                 // D corrects the fetch behind a plain instruction; an older branch executes just then
+  output logic       p_age, p_an, p_nowr,         // rules inside the core, see below
   output wire [2:0]  p_one, p_two,                // queue k has one free place; both instructions want it
   output wire        p_dev, p_devsq,              // a device region is read; the read had to wait
   output wire        p_da, p_db, p_wea, p_web, p_cus, p_ca, p_cb, p_fl, p_ser,
@@ -114,6 +116,28 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
   generate for (genvar k = 0; k < 3; k++) begin : g_p
     assign p_one[k] = c.dspA && c.rs_cnt[k] == 3'd3, p_two[k] = p_one[k] && c.qA == 2'(k) && c.q1v && c.qB == 2'(k);
   end endgenerate
+  // Two rules that no comparison with Spike shows directly:
+  // p_age: in each queue the age bits of the waiting instructions are a strict order. Of two, exactly one is
+  //        older, and no instruction waits for a place that is empty.
+  // p_an:  nobody waits for the tag of a multiply or divide without destination (rd = x0). p_nowr counts how
+  //        often one ends.
+  wire no_wr = (c.x1_mul && !c.x1_we) || (!c.x1_mul && c.div_inj && !c.div_we);
+  logic bad_age, bad_an;
+  always_comb begin
+    bad_age = 1'b0; bad_an = 1'b0;
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) if (c.u_q0.v[i] && c.u_q0.old[i][j] && (!c.u_q0.v[j] || i == j || c.u_q0.old[j][i])) bad_age = 1'b1;
+    for (int i = 0; i < 4; i++) for (int j = 0; j < i; j++) if (c.u_q0.v[i] && c.u_q0.v[j] && !c.u_q0.old[i][j] && !c.u_q0.old[j][i]) bad_age = 1'b1;
+    for (int i = 0; i < 4; i++) if (c.u_q0.v[i] && no_wr && ((!c.u_q0.a[i].rdy && c.u_q0.a[i].tag == c.an_tag[8]) || (!c.u_q0.b[i].rdy && c.u_q0.b[i].tag == c.an_tag[8]))) bad_an = 1'b1;
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) if (c.u_q1.v[i] && c.u_q1.old[i][j] && (!c.u_q1.v[j] || i == j || c.u_q1.old[j][i])) bad_age = 1'b1;
+    for (int i = 0; i < 4; i++) for (int j = 0; j < i; j++) if (c.u_q1.v[i] && c.u_q1.v[j] && !c.u_q1.old[i][j] && !c.u_q1.old[j][i]) bad_age = 1'b1;
+    for (int i = 0; i < 4; i++) if (c.u_q1.v[i] && no_wr && ((!c.u_q1.a[i].rdy && c.u_q1.a[i].tag == c.an_tag[8]) || (!c.u_q1.b[i].rdy && c.u_q1.b[i].tag == c.an_tag[8]))) bad_an = 1'b1;
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) if (c.u_q2.v[i] && c.u_q2.old[i][j] && (!c.u_q2.v[j] || i == j || c.u_q2.old[j][i])) bad_age = 1'b1;
+    for (int i = 0; i < 4; i++) for (int j = 0; j < i; j++) if (c.u_q2.v[i] && c.u_q2.v[j] && !c.u_q2.old[i][j] && !c.u_q2.old[j][i]) bad_age = 1'b1;
+    for (int i = 0; i < 4; i++) if (c.u_q2.v[i] && no_wr && ((!c.u_q2.a[i].rdy && c.u_q2.a[i].tag == c.an_tag[8]) || (!c.u_q2.b[i].rdy && c.u_q2.b[i].tag == c.an_tag[8]))) bad_an = 1'b1;
+    for (int r = 0; r < 32; r++) if (no_wr && c.rat_busy[r] && c.rat_tag[r] == c.an_tag[8]) bad_an = 1'b1;
+  end
+  assign p_age = !rst && bad_age, p_an = !rst && bad_an, p_nowr = !rst && no_wr;
+  assign p_ph = !rst && c.ph_go, p_phx = p_ph && c.x0_cf;
   assign p_da = c.dspA, p_db = c.dspB, p_wea = c.dA.wr, p_web = c.dB.wr, p_cus = c.dA.cus, p_ca = c.cmA, p_cb = c.cmB, p_fl = c.flush_d, p_ser = c.s_ok;
   assign p_f3 = c.q0.instr[14:12], p_rda = c.rdA, p_rdb = c.rdB, p_tail = c.tail, p_fin = {c.st_fin, c.w_done}, p_ftag = {c.st_fin_tag, c.w_tag};
   assign c_mstatus = {c.u_csr.mstatus[31:13], 2'b11, c.u_csr.mstatus[10:0]};   // as software reads it
