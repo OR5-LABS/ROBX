@@ -16,7 +16,7 @@ All results below belong to RTL commit `eb6051c`, where nothing else is stated. 
 | Upstream `riscv-tests` (`d11abcf`) | 76 / 78, the other two test features this core does not have |
 | Repository regression (`run_tests.sh`) | 6 / 6 scripts, also with Verilator 5.020 and GCC 13.2 |
 | Planted bugs | @PLANTLONG@ |
-| CoreMark and Dhrystone on the Arty A7-100T | validated, @CM@ CoreMark/MHz and @DH@ DMIPS/MHz at @MHZ@ MHz |
+| CoreMark and Dhrystone on the Arty A7-100T | validated, 5.570 CoreMark/MHz and 2.817 DMIPS/MHz at 105 MHz |
 
 ## 2. Repository regression
 
@@ -119,7 +119,22 @@ result: 1,090,332 of them in the last run of the table, 0 differences. The progr
 
 ## 6. Benchmarks on the board
 
-@BOARD@
+Digilent Arty A7-100T at 105 MHz, code and data in on-chip block RAM, xPack GCC 14.2.0, `-march=rv32im_zicsr`.
+CoreMark uses the unmodified EEMBC sources. Dhrystone 2.1 is built without inlining.
+
+| Benchmark | Run | Cycles | Time from cycles | Time measured by the PC | Score |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| CoreMark 1.0 | 7,350 iterations, CRCs correct | 1,319,381,351 | 12.57 s | 12.58 s | **5.570 CoreMark/MHz** (584.9 CoreMark) |
+| Dhrystone 2.1 | 2,100,000 runs | 424,200,275 | 4.04 s | 4.05 s | **2.817 DMIPS/MHz** (295.8 DMIPS) |
+
+The time measured by the PC is the interval between the UART lines printed at the start and at the
+end of the run.
+
+**Compiler options.** CoreMark: `-O3 -funroll-all-loops -finline-limit=10000 --param max-inline-insns-auto=200 -mbranch-cost=1 -fno-code-hoisting -fno-if-conversion2`. Dhrystone: `-O3 -fno-inline -mbranch-cost=1 -fno-code-hoisting -fno-if-conversion2`.
+
+The earlier core reached 2.540 CoreMark/MHz and 1.202 DMIPS/MHz at 12.5 MHz.
+
+Logs: [fpga/arty_bench/results/](fpga/arty_bench/results/).
 
 **Slow data memory, in simulation.** The same benchmark SoC with a data memory that answers later (short
 runs: CoreMark 2 iterations, Dhrystone 600 runs; `VARGS=-GDLAT=<n> fpga/arty_bench/sim.sh`):
@@ -134,14 +149,22 @@ runs: CoreMark 2 iterations, Dhrystone 600 runs; `VARGS=-GDLAT=<n> fpga/arty_ben
 
 ## 7. FPGA implementation
 
-@IMPL@
+AMD Vivado 2023.2, `xc7a100tcsg324-1`, after place and route, timing met: worst setup slack
++0.392 ns, worst hold slack +0.070 ns at 105 MHz. The published bitstream was made with `build.tcl`. Core only:
+
+| Resource | Used |
+| :--- | ---: |
+| LUTs | 13,712 (13,096 logic, 616 memory) |
+| Registers | 6,069 |
+| DSP blocks | 4 |
+| Block RAM | 2 x 36 Kbit, 2 x 18 Kbit |
 
 ## 8. Reproducing the results
 
 ```bash
 ./run_tests.sh                                  # section 2, needs Verilator and a RISC-V GCC
-fpga/arty_bench/bench.sh -f @MHZ@                # CoreMark on the board
-fpga/arty_bench/bench.sh -b dhrystone -f @MHZ@   # Dhrystone on the board
+fpga/arty_bench/bench.sh -f 105                # CoreMark on the board
+fpga/arty_bench/bench.sh -b dhrystone -f 105   # Dhrystone on the board
 ```
 
 The architecture tests and the comparison with Spike are described in [verif/README.md](verif/README.md).

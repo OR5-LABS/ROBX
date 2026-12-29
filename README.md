@@ -50,12 +50,12 @@ An **RV32IMAC** core written in SystemVerilog that executes instructions out of 
 
 ## Performance
 
-Measured on a Digilent Arty A7-100T at @MHZ@ MHz, code and data in on-chip block RAM, GCC 14.2.0. CoreMark uses the unmodified EEMBC sources and runs for more than 10 seconds; Dhrystone is built without inlining.
+Measured on a Digilent Arty A7-100T at 105 MHz, code and data in on-chip block RAM, GCC 14.2.0. CoreMark uses the unmodified EEMBC sources and runs for more than 10 seconds; Dhrystone is built without inlining.
 
-| Benchmark | Score | at @MHZ@ MHz |
+| Benchmark | Score | at 105 MHz |
 | :--- | :---: | :---: |
-| CoreMark, `rv32im` | **@CM@ CoreMark/MHz** | @CMT@ CoreMark |
-| Dhrystone 2.1 | **@DH@ DMIPS/MHz** | @DHT@ DMIPS |
+| CoreMark, `rv32im` | **5.570 CoreMark/MHz** | 584.9 CoreMark |
+| Dhrystone 2.1 | **2.817 DMIPS/MHz** | 295.8 DMIPS |
 
 Board logs and the steps to reproduce the scores: [fpga/arty_bench/](fpga/arty_bench/). Details: [tests.md](tests.md).
 
@@ -67,11 +67,11 @@ Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg
 
 | | |
 | :--- | :---: |
-| Clock (timing met) | @MHZ@ MHz |
-| LUTs | @LUT@ |
-| Registers | @FF@ |
-| DSP blocks | @DSP@ |
-| Block RAM | @BRAM@, for the branch predictor |
+| Clock (timing met) | 105 MHz |
+| LUTs | 13,712 |
+| Registers | 6,069 |
+| DSP blocks | 4 |
+| Block RAM | 2 of 36 Kbit and 2 of 18 Kbit, for the branch predictor |
 
 ---
 
