@@ -234,7 +234,20 @@ struct Gen {
     if (v == 0) { w(I(1 + R(3), 0, 0, 5, 0x13)); w(1u << 25 | 5 << 20 | rs() << 15 | 5 << 12 | 6 << 7 | 0x33); w(Bt(4 * (3 + R(10)), 6, 5, R(2) ? 6 : 7)); }
     u32 n = 9 + R(8); for (u32 i = 0; i < n; i++) if (v == 2 && R(2)) w(Sw(R(64), rs(), 8, R(3))); else w(I(R(64), R(12) ? 8 : 9, f3s[R(6)], rd(), 3));
     if (v == 0) for (u32 i = 0; i < 4 + R(8); i++) w(I(R(64), 8, f3s[R(6)], rd(), 3)); }
-  void block() { if (F.rob && R(16) == 0) { run(); return; } if (F.rob && R(20) == 0) { nest(); return; } if (F.rob && R(12) == 0) { full(); return; } if (F.rob && F.robn < 14 && R(F.robn) == 0) { robseq(); return; } u32 k = R(40);
+  // The same JALR and the same return go to two addresses that differ only in bit 16, with different code at
+  // both: a predicted target must be compared in full. The far code lies 64 KB behind the program, which is
+  // shorter than that. The return address is changed inside the function, so the return stack is wrong too.
+  void far() { u32 b = R(2); li(4, 3 + R(6)); if (R(2)) h(1); u32 top = pc; w(0x17 | 3 << 7); u32 fix = pc; w(0);
+    w(I((s32)b, 4, 5, 5, 0x13)); w(I(1, 5, 7, 5, 0x13)); w(I(16, 5, 1, 5, 0x13));                                   // x5 = bit b of the counter, shifted to bit 16
+    w(5 << 20 | 7 << 15 | 7 << 7 | 0x33); w(I(0, 7, 0, 1, 0x67));                                                  // x7 = near or far function, call
+    u32 land = pc; if (R(2)) simple(); u32 skip = pc; w(0); w(0x13);                                      // the word behind is room for the far landing place
+    u32 f = pc; bool chg = R(3); u32 kinds = R(2);
+    auto body = [&](u32 k) { w(I((s32)k, 6, 0, 6, 0x13)); if (R(2)) simple(); if (chg) { w(I(1, 4, 7, 5, 0x13)); w(I(16, 5, 1, 5, 0x13)); w(5 << 20 | 1 << 15 | 1 << 7 | 0x33); } if (kinds) h(0x8082); else w(0x00008067); };
+    body(1); u32 e = pc; pc = f + 0x10000; body(64); if (pc - 0x10000 > e) e = pc - 0x10000; e = (e + 3) & ~3u;      // the far function may be longer
+    pc = land + 0x10000; w(I(5, 6, 4, 6, 0x13)); w(Jt(-0x10000 - 4, 0));                                          // far landing place: back to the near one
+    pc = fix; w(I((s32)(f - top), 3, 0, 7, 0x13)); pc = skip; w(Jt(e - skip, 0)); pc = e;
+    w(I(-1, 4, 0, 4, 0x13)); w(Bt((s32)top - (s32)pc, 4, 0, 1)); }
+  void block() { if (F.rob && R(24) == 0) { far(); return; } if (F.rob && R(16) == 0) { run(); return; } if (F.rob && R(20) == 0) { nest(); return; } if (F.rob && R(12) == 0) { full(); return; } if (F.rob && F.robn < 14 && R(F.robn) == 0) { robseq(); return; } u32 k = R(40);
     if (k < 16) simple(); else if (k == 16) morph(); else if (k < 21) branch(); else if (k < 23) loop(); else if (k < 25) { if (R(2)) call(); else call2(); } else if (k == 25) indirect(); else if (k == 26) selfmod(); else if (k < 29) divmix(); else if (k == 29) lrsc();
     else if (!F.csr) simple(); else if (k < 33) csr_any(); else if (k == 33) window(); else if (k == 34) w(0x30046073); else if (k == 35) w(0x10500073); else if (k < 38) xret(); else simple(); }
   // x9: with F.rob half of the programs point it into the region 1000_0000, or in front of or behind its border

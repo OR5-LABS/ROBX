@@ -22,6 +22,7 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
   output logic       perr,                        // the core broke the memory protocol
   output wire        irdr,                        // fetch starts an instruction again
   output wire [2:0]  p_full,                      // a load, a store, an instruction waits because the load queue, store queue, reorder buffer is full
+  output wire        p_far, p_farr,               // a JALR, a return was predicted at an address that is wrong only above bit 15
   output wire        p_ph, p_phx,                 // D corrects the fetch behind a plain instruction; an older branch executes just then
   output logic       p_age, p_an, p_nowr,         // rules inside the core, see below
   output wire [2:0]  p_one, p_two,                // queue k has one free place; both instructions want it
@@ -139,6 +140,8 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
   end
   assign p_age = !rst && bad_age, p_an = !rst && bad_an, p_nowr = !rst && no_wr;
   assign p_full = {3{!rst}} & {c.m_v && c.m_ld && c.lq_cnt == 4'd8, c.m_v && !c.m_ld && c.sq_cnt == 3'd4, c.go && !c.dA.ser && c.cnt == 5'd16};
+  wire far = !rst && c.x0_cf && c.x0_p.jalr && c.x0_p.ptaken && c.x0_p.ptgt[15:1] == c.jsum[15:1] && c.x0_p.ptgt[31:16] != c.jsum[31:16];
+  assign p_far = far && !c.x0_p.ret, p_farr = far && c.x0_p.ret;
   assign p_ph = !rst && c.ph_go, p_phx = p_ph && c.x0_cf;
   assign p_da = c.dspA, p_db = c.dspB, p_wea = c.dA.wr, p_web = c.dB.wr, p_cus = c.dA.cus, p_ca = c.cmA, p_cb = c.cmB, p_fl = c.flush_d, p_ser = c.s_ok;
   assign p_f3 = c.q0.instr[14:12], p_rda = c.rdA, p_rdb = c.rdB, p_tail = c.tail, p_fin = {c.st_fin, c.w_done}, p_ftag = {c.st_fin_tag, c.w_tag};
