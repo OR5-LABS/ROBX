@@ -10,12 +10,12 @@ All results below belong to RTL commit `eb6051c`, where nothing else is stated. 
 | :--- | :--- |
 | RISC-V architecture tests (`riscv-arch-test` `ff048d2`, Sail 0.17.1 reference), `mtime` advances every second clock | **145 / 145** |
 | The same with `mtime` advancing every clock | 144 / 145, see section 3 |
-| Random programs compared with Spike | 26,400,761 instructions, 0 differences |
+| Random programs compared with Spike | 65,437,923 instructions, 0 differences |
 | Reorder buffer instructions compared with a separate reference | 1,090,332 instructions, 0 differences |
 | Debug halts at random moments | 457,149 halts, 0 failures |
 | Upstream `riscv-tests` (`d11abcf`) | 76 / 78, the other two test features this core does not have |
 | Repository regression (`run_tests.sh`) | 6 / 6 scripts, also with Verilator 5.020 and GCC 13.2 |
-| Planted bugs | @PLANTLONG@ |
+| Planted bugs | 78: 72 found by the random programs, 6 cannot give a wrong result |
 | CoreMark and Dhrystone on the Arty A7-100T | validated, 5.570 CoreMark/MHz and 2.817 DMIPS/MHz at 105 MHz |
 
 ## 2. Repository regression
@@ -91,6 +91,8 @@ values that are used directly after they are produced.
 | :--- | :--- | ---: | :---: |
 | Seeds 4000000 to 4002199 | answers in the next cycle | 13,200,379 | 0 |
 | Seeds 4500000 to 4502199 | random answer times | 13,200,382 | 0 |
+| Seeds 8000000 to 8002199 and 8500000 to 8502199, more kinds of self-modifying code | both, half each | 26,400,801 | 0 |
+| Seeds 18000000 to 18001052 and 18500000 to 18501052, with calls inside calls, full load and store queues, and jumps to targets 64 KB apart | both, half each | 12,636,361 | 0 |
 | Seeds 7000000 to 7000479 and 7500000 to 7500479, many reorder buffer instructions | both, half each | 4,800,209 | 0 |
 
 With random answer times up to eight loads are on the way at once, answers take from one to some dozens of
@@ -106,7 +108,24 @@ specification allows both. The bench requires the failure and counts these cases
 [docs/design-notes.md](docs/design-notes.md) keeps its own list of the instructions in flight and computes every
 result: 1,090,332 of them in the last run of the table, 0 differences. The programs mix them with divides, multiplies, loads and wrong predictions, so the values change from cycle to cycle.
 
-**Planted bugs.** @PLANTTEXT@
+**Planted bugs.** 78 errors were put into copies of the RTL, one at a time: renaming, the three queues, the shared
+result register, recovery, the reorder buffer, the store queue, loads, devices, CSRs and traps, the reorder buffer
+instructions, fetch. The random programs found 72. The other 6 cannot give a wrong result:
+
+| Planted | Why no result can be wrong |
+| :--- | :--- |
+| `an_late_source` | A multiply or divide into x0 announces a result. A reader waits only for an instruction that the rename table names, and one without destination is never entered there. The bench checks in every cycle that nobody waits for it. Same cycles as the unchanged RTL |
+| `f_ptr` | A return after a return is predicted with the wrong address. Every prediction is checked when the jump executes, so this costs time only: Dhrystone falls from 2.825 to 2.641 DMIPS/MHz in simulation, results correct |
+| `q_age_refill` | An age bit that is cleared twice. It is set only for an occupied place and cleared when that instruction leaves, so the second clearing never finds one. The bench checks in every cycle that the ages in each queue are a strict order. Same cycles as the unchanged RTL |
+| `q_wrong_lane` | An empty queue place loads data of the other instruction. Its valid bit stays 0, and it loads again before it is used. Same cycles as the unchanged RTL |
+| `q_younger_first` | The youngest ready instruction starts first. Every ready instruction has its operands, and branches, loads and stores keep their order by a separate rule, so this costs time only: CoreMark falls from 5.367 to 4.920 per MHz in simulation, results correct |
+| `sq_push_on_flush` | A store that executes in the cycle in which the wrong path is thrown away is written into the store queue. The new number of stores comes from the retired ones alone, so the entry is not counted, and its place is free. The bench checks in every cycle that the queue never holds fewer stores than have retired. The case occurred 2,255 times in 1,000,040 instructions; same cycles as the unchanged RTL |
+
+Earlier rounds missed five that do matter: a load predicted as a jump, a correction in the same cycle in which an
+older branch executes, a load that ignores a full load queue, a predicted jump target that is compared only in its
+lower half, and an `SC.W` that succeeds after a store of this hart, which the specification permits but this core
+excludes. The programs now reach these states often, the bench checks the rule for `SC.W`, and the unchanged RTL
+passes. The list is in the results file.
 
 ## 5. Upstream riscv-tests
 

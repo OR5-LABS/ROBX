@@ -53,7 +53,114 @@ Differences that are accepted, each counted and printed by the bench: mtvec.MODE
 misaligned LR, SC or AMO raises the misaligned exception where Spike raises an access fault; SC fails after another
 store of the hart since LR; mcycle, mip, marchid and mhpmcounter3..6 / mhpmevent3..6 read values of the implementation.
 
-@PLANT@
+Later runs on the same RTL with more kinds of programs (this is verif/spike as committed, the last line)
+  loads, stores, multiplies and CSR reads in place of remembered jumps, branches in front of them; the bench also
+  checks the order of age in the queues: seeds 8000000..8002199 and 8500000..8502199, bench 3597edc:
+  26,400,801 instructions, 0 differences
+  calls inside calls, runs of loads and stores that fill the load queue, the store queue and the reorder buffer,
+  the same jump and return to two addresses that differ only in bit 16; SC must fail after a store of this hart:
+  seeds 18000000..18001052 and 18500000..18501052, bench 91b1894: 12,636,361 instructions, 0 differences
+
+Planted bugs: 78, one at a time, in the RTL of commit eb6051c; random programs, seeds 1..80 with random answer times,
+then the same without, 3,000 instructions each, bench 3597edc; those not found there again with bench 91b1894
+  72 found by the random comparison
+   6 without a wrong result (reasons below)
+  an_late_source: a multiply or divide into x0 announces a result. A reader waits only for an instruction that the rename table names, and one without destination is never entered there. The bench checks in every cycle that nobody waits for it. Same cycles as the unchanged RTL
+  f_ptr: a return after a return is predicted with the wrong address. Every prediction is checked when the jump executes, so this costs time only: Dhrystone falls from 2.825 to 2.641 DMIPS/MHz in simulation, results correct
+  q_age_refill: an age bit that is cleared twice. It is set only for an occupied place and cleared when that instruction leaves, so the second clearing never finds one. The bench checks in every cycle that the ages in each queue are a strict order. Same cycles as the unchanged RTL
+  q_wrong_lane: an empty queue place loads data of the other instruction. Its valid bit stays 0, and it loads again before it is used. Same cycles as the unchanged RTL
+  q_younger_first: the youngest ready instruction starts first. Every ready instruction has its operands, and branches, loads and stores keep their order by a separate rule, so this costs time only: CoreMark falls from 5.367 to 4.920 per MHz in simulation, results correct
+  sq_push_on_flush: a store that executes in the cycle in which the wrong path is thrown away is written into the store queue. The new number of stores comes from the retired ones alone, so the entry is not counted, and its place is free. The bench checks in every cycle that the queue never holds fewer stores than have retired. The case occurred 2,255 times in 1,000,040 instructions; same cycles as the unchanged RTL
+The harmless ones and the unchanged RTL on the same seeds (all: 0 differences from Spike)
+  an_late_source   wait0  seeds 19000000..19000249  1,000,040 instructions  2,962,642 cycles
+  an_late_source   wait1  seeds 19000000..19000249  1,000,038 instructions  3,673,353 cycles
+  f_ptr            wait0  seeds 19000000..19000249  1,000,050 instructions  2,996,185 cycles
+  f_ptr            wait1  seeds 19000000..19000249  1,000,049 instructions  3,716,714 cycles
+  q_age_refill     wait0  seeds 19000000..19000249  1,000,040 instructions  2,962,642 cycles
+  q_age_refill     wait1  seeds 19000000..19000249  1,000,038 instructions  3,673,353 cycles
+  q_wrong_lane     wait0  seeds 19000000..19000249  1,000,040 instructions  2,962,642 cycles
+  q_wrong_lane     wait1  seeds 19000000..19000249  1,000,038 instructions  3,673,353 cycles
+  q_younger_first  wait0  seeds 19000000..19000249  1,000,064 instructions  2,990,322 cycles
+  q_younger_first  wait1  seeds 19000000..19000249  1,000,048 instructions  3,692,647 cycles
+  sq_push_on_flush wait0  seeds 19000000..19000249  1,000,040 instructions  2,962,642 cycles
+  sq_push_on_flush wait1  seeds 19000000..19000249  1,000,038 instructions  3,673,353 cycles
+  unchanged        wait0  seeds 19000000..19000249  1,000,040 instructions  2,962,642 cycles
+  unchanged        wait1  seeds 19000000..19000249  1,000,038 instructions  3,673,353 cycles
+
+Found by the random comparison (first difference):
+  amo_max  wait1  seed 10 instruction 1973: store: core [30028]=00000a86/ffffffff, Spike [30028]=e8320000/ffffffff
+  br_bltu  wait1  seed 2 instruction 301: RVFI: next pc: core 00000182, Spike 000001ba
+  cus_hid  wait1  seed 1 instruction 457: reorder buffer instruction 5: core we=1 x17=000001cd, reference x17=000001c2
+  cus_late  wait1  seed 16 instruction 237: reorder buffer instruction 3: core we=1 x12=00000002, reference x12=00000003
+  cus_ooo  wait1  seed 1 instruction 676: reorder buffer instruction 1: core we=1 x6=00000035, reference x6=0000003f
+  cus_reserved  wait1  seed 3 instruction 745: Spike traps, the core does not
+  cus_snap  wait1  seed 1 instruction 1302: reorder buffer instruction 0: core we=1 x10=100080c0, reference x10=100084c0
+  dev_border  wait1  seed 26 instruction 1880: memory protocol: access while the memory is busy, or an address on the wrong port
+  dev_not_oldest  wait1  seed 4 instruction 143: memory protocol: access while the memory is busy, or an address on the wrong port
+  dev_speculative  wait1  seed 4 instruction 142: memory protocol: access while the memory is busy, or an address on the wrong port
+  dev_store_waiting  wait1  seed 4 instruction 251: memory protocol: access while the memory is busy, or an address on the wrong port
+  f_bad_split  wait1  seed 1 instruction 834: the core stopped
+  fencei_no_refetch  wait1  seed 1 instruction 80: encoding
+  irq_not_idle  wait1  seed 1 instruction 353: interrupt: return address of the core 000003c4, Spike 000003b6
+  ld_cross_first  wait1  seed 1 instruction 520: register: core we=1 x11=00030003, Spike we=1 x11=00030004
+  ld_sign  wait1  seed 2 instruction 2107: register: core we=1 x17=ffff00bc, Spike we=1 x17=000000bc
+  lq_full_ignored  wait1  seed 1 instruction 917: the core stopped
+  lq_fwd_late  wait1  seed 1 instruction 520: register: core we=1 x11=03000403, Spike we=1 x11=00030004
+  lq_kill_missed  wait1  seed 33 instruction 1961: RVFI: rs1 x9: core 00000000, Spike 1003407c
+  mepc_after  wait1  seed 1 instruction 334: mepc after the last instruction: core 00000374, Spike 00000370
+  minstret_pair  wait1  seed 1 instruction 3: minstret after the last instruction: core 2, Spike 3
+  q_age_leaving  wait1  seed 1 instruction 0: a queue has no strict order of age
+  q_age_never_cleared  wait1  seed 1 instruction 0: a queue has no strict order of age
+  q_age_pair  wait1  seed 1 instruction 84: a queue has no strict order of age
+  q_age_wrong_place  wait1  seed 1 instruction 209: a queue has no strict order of age
+  q_branch_order  wait1  seed 1 instruction 520: register: core we=1 x11=03000004, Spike we=1 x11=00030004
+  q_f2_lost  wait1  seed 1 instruction 902: RVFI: rs1 x11: core 00000000, Spike 1c71ae50
+  q_one_place  wait1  seed 1 instruction 269: a queue has no strict order of age
+  q_wake_two_tags  wait1  seed 1 instruction 695: RVFI: rs1 x13: core 0003002a, Spike 3fff3ff0
+  q_wrong_bus  wait1  seed 1 instruction 544: RVFI: rs1 x12: core 000005a6, Spike 0000059e
+  rdr_wrong_register  wait1  seed 2 instruction 1873: PC
+  rec_b_mis_ignored  wait1  seed 1 instruction 91: the core stopped
+  rec_flush_early  wait1  seed 1 instruction 181: PC
+  rec_no_pending  wait1  seed 1 instruction 91: PC
+  rec_phantom  wait1  seed 4 instruction 795: PC
+  rec_queue_not_cleared  wait1  seed 7 instruction 2781: the core stopped
+  rec_second_redirect  wait1  seed 1 instruction 86: PC
+  rec_target_unchecked  wait1  seed 1 instruction 444: PC
+  ren_b_reads_old_rs1  wait1  seed 1 instruction 3: RVFI: rs1 x2: core 00000000, Spike 0003f000
+  ren_b_reads_old_rs2  wait1  seed 1 instruction 78: RVFI: rs2 x4: core 58458000, Spike 58458613
+  ren_flush_keeps_busy  wait1  seed 3 instruction 512: RVFI: rs2 x13: core 00000001, Spike 00000000
+  ren_flush_keeps_loc  wait1  seed 5 instruction 1751: RVFI: rs2 x11: core 003eab68, Spike faada285
+  ren_loc_wrong_bank  wait1  seed 1 instruction 160: RVFI: rs2 x17: core 00000000, Spike d808d13c
+  ren_miss_an  wait1  seed 2 instruction 2291: the core stopped
+  ren_miss_aq  wait1  seed 1 instruction 194: the core stopped
+  ren_miss_w  wait1  seed 2 instruction 1206: the core stopped
+  ren_same_rd_pair  wait1  seed 1 instruction 64: RVFI: rs1 x5: core 0001c000, Spike 0001c001
+  ren_ser_loc  wait1  seed 1 instruction 324: RVFI: rs1 x31: core 00000342, Spike 00000002
+  ren_waw_older_wins  wait1  seed 1 instruction 127: RVFI: rs2 x30: core 00000008, Spike 00000001
+  rob_commit_b_alone  wait1  seed 1 instruction 4: register: core we=1 x2=00000000, Spike we=1 x2=0003f000
+  rob_done_not_cleared  wait1  seed 1 instruction 20: register: core we=1 x10=0003f000, Spike we=1 x10=fffffffe
+  rob_overfill  wait1  seed 1 instruction 395: PC
+  rob_value_bank  wait1  seed 1 instruction 392: register: core we=1 x6=a283c015, Spike we=1 x6=00000095
+  sc_ignores_store  wait1  seed 3 instruction 642: SC succeeds although this hart has stored since LR
+  ser_not_idle  wait1  seed 1 instruction 2831: encoding
+  ser_phantom  wait1  seed 16 instruction 1022: PC
+  sq_addr_short  wait1  seed 16 instruction 105: register: core we=1 x13=00030038, Spike we=1 x13=00000000
+  sq_byte_ignored  wait1  seed 7 instruction 615: register: core we=1 x5=8f003261, Spike we=1 x5=8fe63261
+  sq_cross_counts_one  wait1  seed 1 instruction 413: the core stopped
+  sq_flush_drops_committed  wait1  seed 1 instruction 2628: store: core [3001c]=00001e00/00ffffff, Spike [30018]=19000000/ff000000
+  sq_flush_keeps_wrong  wait1  seed 1 instruction 120: the core stopped
+  sq_forward_oldest  wait1  seed 4 instruction 230: register: core we=1 x17=ffffccbc, Spike we=1 x17=ffffcc2b
+  sq_full_ignored  wait1  seed 1 instruction 638: store: core [30028]=00000056/000000ff, Spike [30028]=19000000/ff000000
+  sq_no_gone  wait1  seed 1 instruction 699: register: core we=1 x16=ffffffce, Spike we=1 x16=00000000
+  sq_shift_missed  wait1  seed 1 instruction 699: register: core we=1 x16=ffffffce, Spike we=1 x16=00000000
+  trap_keeps_mie  wait1  seed 1 instruction 122: mstatus after the last instruction: core 00001888, Spike 00001880
+  u1_div_alu_clash  wait1  seed 1 instruction 1375: the core stopped
+  u1_div_not_killed  wait1  seed 3 instruction 1067: register: core we=1 x6=0000021c, Spike we=1 x6=a0194014
+  u1_mul_alu_clash  wait1  seed 1 instruction 1783: the core stopped
+  u1_mulhsu  wait1  seed 1 instruction 604: register: core we=1 x6=ffffff33, Spike we=1 x6=000003e7
+  u1_two_divides  wait1  seed 1 instruction 95: the core stopped
+  xing_table  wait1  seed 1 instruction 953: register: core we=1 x21=000000d2, Spike we=1 x21=00000fd2
+
 
 Fallback build 4fa3e6b (one change before eb6051c: free queue places waited for the dispatch decision), same methods,
 earlier program generator: 25,200,690 instructions and 4,800,197 instructions with 1,218,798 reorder buffer
