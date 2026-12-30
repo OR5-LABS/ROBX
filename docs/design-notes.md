@@ -60,6 +60,8 @@ since.
   order, and never a load from a wrong path. The region is found from the base register: a base less than
   16 MB in front of a device region with a positive offset, or less than 16 MB behind it with a negative
   offset, counts as a device too.
+- **LR and SC.** The reservation covers one word. It ends with any store of this hart that retires after the `LR`,
+  with every `SC`, and never by a trap. The specification permits an `SC` to succeed after an own store; here it fails.
 - A store reaches its device some cycles after the store instruction. Software that depends on the effect,
   for example clearing an interrupt before `MRET`, needs a `FENCE`.
 

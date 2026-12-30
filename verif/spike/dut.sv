@@ -24,6 +24,7 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
   output wire [2:0]  p_full,                      // a load, a store, an instruction waits because the load queue, store queue, reorder buffer is full
   output wire        p_far, p_farr,               // a JALR, a return was predicted at an address that is wrong only above bit 15
   output wire        p_ph, p_phx,                 // D corrects the fetch behind a plain instruction; an older branch executes just then
+  output wire        p_sq, p_fpush,
   output logic       p_age, p_an, p_nowr,         // rules inside the core, see below
   output wire [2:0]  p_one, p_two,                // queue k has one free place; both instructions want it
   output wire        p_dev, p_devsq,              // a device region is read; the read had to wait
@@ -118,11 +119,15 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
   generate for (genvar k = 0; k < 3; k++) begin : g_p
     assign p_one[k] = c.dspA && c.rs_cnt[k] == 3'd3, p_two[k] = p_one[k] && c.qA == 2'(k) && c.q1v && c.qB == 2'(k);
   end endgenerate
-  // Two rules that no comparison with Spike shows directly:
+  // Rules that no comparison with Spike shows directly:
   // p_age: in each queue the age bits of the waiting instructions are a strict order. Of two, exactly one is
   //        older, and no instruction waits for a place that is empty.
   // p_an:  nobody waits for the tag of a multiply or divide without destination (rd = x0). p_nowr counts how
   //        often one ends.
+  // p_sq:  the store queue never holds fewer stores than have retired. A store that executes in the cycle of a
+  //        flush (p_fpush counts them) would go to the place behind the last one, so never over a retired store,
+  //        and the new count, taken from the retired stores alone, does not include it.
+  assign p_sq = !rst && (c.sq_nc > c.sq_cnt || c.sq_cnt > 3'd4), p_fpush = !rst && c.flush_q && c.m_acc && !c.m_ld;
   wire no_wr = (c.x1_mul && !c.x1_we) || (!c.x1_mul && c.div_inj && !c.div_we);
   logic bad_age, bad_an;
   always_comb begin

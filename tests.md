@@ -99,8 +99,8 @@ cycles, writes and fetches wait at random.
 The bench also checks that a device region is read only for the oldest instruction, after all older stores,
 and never for an instruction that is thrown away.
 
-An `SC.W` after another store of the same hart may fail in the core and succeed in Spike; the
-specification allows both, and the bench counts these cases.
+An `SC.W` after another store of the same hart fails in this core and succeeds in Spike; the
+specification allows both. The bench requires the failure and counts these cases.
 
 **Reorder buffer instructions.** Spike does not have them. A reference written from the definitions in
 [docs/design-notes.md](docs/design-notes.md) keeps its own list of the instructions in flight and computes every

@@ -52,6 +52,8 @@ int main(int ac, char **av) {
       if (t.p_far) seen["JALR predicted at an address that is wrong only above bit 15"]++;
       if (t.p_farr) seen["return predicted at an address that is wrong only above bit 15"]++;
       if (t.p_ph) seen[t.p_phx ? "plain instruction predicted as a jump, while an older branch executes" : "plain instruction predicted as a jump"]++;
+      if (t.p_sq) return fail("the store queue has more retired stores than stores");
+      if (t.p_fpush) seen["a store executes in the cycle in which the wrong path is thrown away"]++;
       if (t.p_nowr) seen["multiply or divide into x0 ends"]++;
       if (t.perr) return fail("memory protocol: access while the memory is busy, or an address on the wrong port");
       high &= t.irq;
@@ -86,8 +88,11 @@ int main(int ac, char **av) {
             if (rd) r.s()->XPR.write(rd, (s32)v); r.s()->pc = pc + 4; r.s()->minstret->bump(1); n++; tot++; cust++; okn++; run = 0; lastcsr = 0; evalnow = false; ret = true;
             if (rvfi && (k ? t.bpcw : t.apcw) != r.pc()) return fail("RVFI: next pc"); continue; }
           bool sc = (raw & 0xF800707F) == 0x1800202F, lr = (raw & 0xF800707F) == 0x1000202F;
+          // This core ends the reservation with every store of this hart (docs/design-notes.md). The specification
+          // permits SC to succeed then, and Spike does; so the core's own rule is checked here.
           if (sc && !dtrap && plainstore) { u32 a = r.s()->XPR[raw >> 15 & 31]; bool wrote = !ds.empty();
-            if ((drd ? dval == 1 : !wrote) && r.p->get_mmu()->check_load_reservation(a, 4)) { ok["SC fails after another store of this hart since LR (Zalrsc: SC may fail spuriously; not a constrained loop)"]++; r.p->get_mmu()->yield_load_reservation(); } }
+            if (drd ? dval != 1 : wrote) return fail("SC succeeds although this hart has stored since LR");
+            if (r.p->get_mmu()->check_load_reservation(a, 4)) { ok["SC fails after another store of this hart since LR (the rule of this core; the specification permits it, Spike lets SC succeed)"]++; r.p->get_mmu()->yield_load_reservation(); } }
           u32 cn = 0; lastcsr = 0; bool xret = raw == 0x30200073; if ((raw & 0x7f) == 0x73 && (raw >> 12 & 3)) cn = raw >> 20;
           ret = r.step();
           if (!ret && !dtrap) return fail("Spike traps, the core does not"); if (ret && dtrap) return fail("the core traps, Spike does not");
