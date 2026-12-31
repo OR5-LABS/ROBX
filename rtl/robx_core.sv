@@ -48,7 +48,11 @@ module robx_core
   parameter int unsigned SQ_N      = 4,      // store queue
   parameter int unsigned LQW       = 3,      // log2 of the loads that can wait for memory
   parameter int unsigned BTB_BITS  = 9,
-  parameter int unsigned BTB_TAG   = 6
+  parameter int unsigned BTB_TAG   = 6,
+  parameter int unsigned TAGE_N    = 3,      // tagged predictor tables, 0 (off) to 3; see robx_fetch.sv
+  parameter int unsigned TAGE_BITS = 7,
+  parameter int unsigned TAGE_H1 = 6, TAGE_H2 = 14, TAGE_H3 = 35,
+  parameter bit          TAGE_BIM  = 1'b0
 )(
   input  logic              clk,
   input  logic              rst,
@@ -254,7 +258,8 @@ module robx_core
   logic        x_push, x_pop;
   logic [31:1] x_link;
 
-  robx_fetch #(.RESET_PC(RESET_PC), .RVC_PAIR(RVC_PAIR), .BTB_BITS(BTB_BITS), .BTB_TAG(BTB_TAG)) u_fetch (
+  robx_fetch #(.RESET_PC(RESET_PC), .RVC_PAIR(RVC_PAIR), .BTB_BITS(BTB_BITS), .BTB_TAG(BTB_TAG),
+    .TAGE_N(TAGE_N), .TAGE_BITS(TAGE_BITS), .TAGE_H1(TAGE_H1), .TAGE_H2(TAGE_H2), .TAGE_H3(TAGE_H3), .TAGE_BIM(TAGE_BIM)) u_fetch (
     .clk, .rst, .ce(fce), .imem_addr_e, .imem_addr_o, .imem_rdata_e, .imem_rdata_o,
     .rdr(rdr_q), .rdr_tgt(rdr_tgt_q), .q0_valid(q0v), .q1_valid(q1v), .q0, .q1, .pop, .f_pc,
     .t_en, .t_pc, .t_comp, .t_type, .t_call, .t_cond, .t_taken, .t_tgt, .t_bidx, .t_ctr,

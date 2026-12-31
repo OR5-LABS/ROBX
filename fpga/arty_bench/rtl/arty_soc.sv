@@ -10,6 +10,9 @@ module arty_soc #(
   parameter int    IMEM_WORDS = 16384,
   parameter int    DRAM_WORDS = 8192,
   parameter int    DLAT       = 1,       // cycles until a data read is answered (more than 1: simulation of a slow memory)
+  parameter int    TAGE_N     = 3,       // tagged predictor tables of the core, 0: off
+  parameter int    TAGE_BITS  = 7, TAGE_H1 = 6, TAGE_H2 = 14, TAGE_H3 = 35,
+  parameter bit    TAGE_BIM   = 1'b0,
   parameter        MEMFILE    = "firmware.mem",
   parameter        MEMFILE_EVEN = "firmware.mem.even",
   parameter        MEMFILE_ODD  = "firmware.mem.odd"
@@ -27,7 +30,7 @@ module arty_soc #(
   wire [3:0]  dmem_be;
   logic [31:0] ie, io, dmem_rdata;
 
-  robx_core u_core (
+  robx_core #(.TAGE_N(TAGE_N), .TAGE_BITS(TAGE_BITS), .TAGE_H1(TAGE_H1), .TAGE_H2(TAGE_H2), .TAGE_H3(TAGE_H3), .TAGE_BIM(TAGE_BIM)) u_core (
     .clk, .rst, .imem_addr_e, .imem_addr_o, .imem_rdata_e(ie), .imem_rdata_o(io),
     .dmem_raddr, .dmem_re, .dmem_rready(1'b1), .dmem_rsoon(rsoon), .dmem_rdata(rdata_c),
     .dmem_waddr, .dmem_we, .dmem_be, .dmem_wdata, .dmem_wready(1'b1),
