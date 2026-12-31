@@ -53,6 +53,10 @@ int main(int ac, char **av) {
       if (t.p_farr) seen["return predicted at an address that is wrong only above bit 15"]++;
       if (t.p_ph) seen[t.p_phx ? "plain instruction predicted as a jump, while an older branch executes" : "plain instruction predicted as a jump"]++;
       if (t.p_sq) return fail("the store queue has more retired stores than stores");
+      if (t.p_list) return fail("fetch: the halfword buffer and the list of targets do not fit together");
+      { static const char *on[] = {"tagged tables correct the fetch: to taken", "tagged tables correct the fetch: to not taken", "tagged tables correct the fetch: in place of a transfer in the second word",
+          "tagged tables correct the fetch: a call undone", "tagged tables correct the fetch: a return undone", "tagged tables correct the fetch: together with a correction by the core", "tagged tables correct the fetch: together with irdr"};
+        for (int k = 0; k < 7; k++) if (t.p_ov >> k & 1) seen[on[k]]++; }
       if (t.p_fpush) seen["a store executes in the cycle in which the wrong path is thrown away"]++;
       if (t.p_nowr) seen["multiply or divide into x0 ends"]++;
       if (t.perr) return fail("memory protocol: access while the memory is busy, or an address on the wrong port");

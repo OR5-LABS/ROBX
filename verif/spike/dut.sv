@@ -7,8 +7,8 @@
 // IO: device regions. A device read must come once, for the oldest instruction, after all older stores:
 // the ports p_dev* let cosim.cpp check that.
 // BTB_BITS and BTB_TAG: a small target buffer makes entries of different instructions collide.
-// TAGE_N: tagged predictor tables of the core, 0 = off.
-module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h0002, parameter bit IRQ_EN = 1, parameter int unsigned BTB_BITS = 9, BTB_TAG = 6, parameter int unsigned TAGE_N = 3) (
+// TAGE_N, TAGE_BITS: tagged predictor tables of the core (0 = off) and their size, for the same purpose.
+module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h0002, parameter bit IRQ_EN = 1, parameter int unsigned BTB_BITS = 9, BTB_TAG = 6, parameter int unsigned TAGE_N = 3, TAGE_BITS = 7) (
   input wire clk, rst, input wire [2:0] irq,      // external, software, timer
   output wire        av, bv, atrap, aintr, awe, bwe,
   output wire [31:0] apc, ain, aval, bpc, bin, bval, apcw, bpcw, ars1v, ars2v, brs1v, brs2v,
@@ -26,6 +26,8 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
   output wire        p_far, p_farr,               // a JALR, a return was predicted at an address that is wrong only above bit 15
   output wire        p_ph, p_phx,                 // D corrects the fetch behind a plain instruction; an older branch executes just then
   output wire        p_sq, p_fpush,
+  output wire [6:0]  p_ov,                        // the tagged tables correct the fetch, see below
+  output logic       p_list,                      // fetch: buffer, its count and the list of targets do not fit together
   output logic       p_age, p_an, p_nowr,         // rules inside the core, see below
   output wire [2:0]  p_one, p_two,                // queue k has one free place; both instructions want it
   output wire        p_dev, p_devsq,              // a device region is read; the read had to wait
@@ -100,7 +102,7 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
   wire        fv[0:1], ftr[0:1], fit[0:1]; wire [31:0] fpcw[0:1], fr1[0:1], fr2[0:1]; wire [4:0] fa1[0:1], fa2[0:1]; wire [3:0] fwm[0:1];
   assign atrap = ftr[0], aintr = fit[0], apcw = fpcw[0], bpcw = fpcw[1], ars1 = fa1[0], ars2 = fa2[0], brs1 = fa1[1], brs2 = fa2[1];
   assign ars1v = fr1[0], ars2v = fr2[0], brs1v = fr1[1], brs2v = fr2[1], awmask = fwm[0], bwmask = fwm[1];
-  robx_core #(.TAGE_N(TAGE_N), .RESET_PC(32'd0), .IRQ_EN(IRQ_EN), .IMEM_WAIT(STALL == 1), .IO_REGION(IO), .BTB_BITS(BTB_BITS), .BTB_TAG(BTB_TAG)) c (.clk, .rst, .imem_stall(busy), .imem_en(ien),
+  robx_core #(.TAGE_N(TAGE_N), .TAGE_BITS(TAGE_BITS), .RESET_PC(32'd0), .IRQ_EN(IRQ_EN), .IMEM_WAIT(STALL == 1), .IO_REGION(IO), .BTB_BITS(BTB_BITS), .BTB_TAG(BTB_TAG)) c (.clk, .rst, .imem_stall(busy), .imem_en(ien),
     .imem_addr_e(ia_e), .imem_addr_o(ia_o), .imem_rdata_e(ire), .imem_rdata_o(iro),
     .dmem_raddr(ra), .dmem_re(dre), .dmem_rready(drrdy), .dmem_rsoon(soon), .dmem_rdata(dr),
     .dmem_waddr(da), .dmem_we(dwe), .dmem_be(dbe), .dmem_wdata(dw), .dmem_wready(dwrdy),
@@ -128,6 +130,23 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
   // p_sq:  the store queue never holds fewer stores than have retired. A store that executes in the cycle of a
   //        flush (p_fpush counts them) would go to the place behind the last one, so never over a retired store,
   //        and the new count, taken from the retired stores alone, does not include it.
+  // p_list: in the halfword buffer as many halfwords end a predicted transfer as there are targets in the list,
+  //        and the number of halfwords is the distance between the write and the read position. The newest target
+  //        in the list is the address of the block that is fetched after it.
+  // p_ov counts the corrections by the tagged tables: 0 to taken, 1 to not taken, 2 in place of a transfer in the
+  //        second word of the block, 3 a call, 4 a return undone in the return stack, 5 at the same time as a
+  //        correction by the core, 6 as a fetch that starts an instruction again.
+  wire ov = !rst && c.fce && c.u_fetch.ovr, ov_a = ov && !c.u_fetch.fx;
+  assign p_ov = {ov && c.u_fetch.irdr && !c.u_fetch.rdr, ov && c.u_fetch.rdr, ov_a && c.u_fetch.un_pop, ov_a && c.u_fetch.un_push,
+                 ov_a && c.u_fetch.ov_tk && c.u_fetch.tkn_q, ov_a && !c.u_fetch.ov_tk, ov_a && c.u_fetch.ov_tk};
+  logic new_tgt;
+  always_ff @(posedge clk) new_tgt <= !rst && c.fce && !c.u_fetch.fx && ((c.u_fetch.accept && c.u_fetch.tkn) || (c.u_fetch.ovr && c.u_fetch.ov_tk));
+  always_comb begin
+    logic [3:0] nt; nt = 4'd0;
+    for (int i = 0; i < 8; i++) if (4'(i) < c.u_fetch.hcnt) nt = nt + {3'd0, c.u_fetch.hb_m[3'(c.u_fetch.hr_p + 3'(i))].tk};
+    p_list = !rst && (nt != {1'b0, c.u_fetch.tcnt} || c.u_fetch.hcnt > 4'd8 || c.u_fetch.hcnt[2:0] != 3'(c.u_fetch.hw_p - c.u_fetch.hr_p) ||
+                      (new_tgt && c.u_fetch.tl[2'(c.u_fetch.tl_w - 2'd1)] != c.u_fetch.pc_q));
+  end
   assign p_sq = !rst && (c.sq_nc > c.sq_cnt || c.sq_cnt > 3'd4), p_fpush = !rst && c.flush_q && c.m_acc && !c.m_ld;
   wire no_wr = (c.x1_mul && !c.x1_we) || (!c.x1_mul && c.div_inj && !c.div_we);
   logic bad_age, bad_an;

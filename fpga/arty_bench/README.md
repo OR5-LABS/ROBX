@@ -4,7 +4,7 @@ A minimal SoC around the core in this repository: 64 KB program and 32 KB data m
 a cycle counter and a UART.
 
 ```bash
-./bench.sh -f 105           # CoreMark: firmware, bitstream, program, capture the board's report
+./bench.sh -f OPENBOARD(clock)           # CoreMark: firmware, bitstream, program, capture the board's report
 ./bench.sh -b dhrystone     # Dhrystone 2.1
 
 sw/build.sh coremark -n 10 -o build/cm.mem && ./sim.sh build/cm.mem    # same SoC in Verilator, no board

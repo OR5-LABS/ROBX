@@ -39,7 +39,7 @@ interrupts.
 
 | File | Purpose |
 |---|---|
-| `spike/dut.sv` | Core with one clocked memory; `-GSTALL=1` gives random answer times, `-GSTALL=2 -GLAT=<n>` a fixed one, `-GIO=<16 bits>` sets the device regions, `-GBTB_BITS`/`-GBTB_TAG` shrink the target buffer |
+| `spike/dut.sv` | Core with one clocked memory; `-GSTALL=1` gives random answer times, `-GSTALL=2 -GLAT=<n>` a fixed one, `-GIO=<16 bits>` sets the device regions, `-GBTB_BITS`/`-GBTB_TAG` shrink the target buffer, `-GTAGE_BITS` the tagged tables, `-GTAGE_N=0` removes them |
 | `spike/cosim.cpp` | The comparison; every accepted difference is counted and printed with its reason |
 | `spike/robref.h` | Reference of the reorder buffer instructions: keeps its own list of the instructions in flight |
 | `spike/core.h` | ISA string, CSR lists, accepted differences |
