@@ -3,8 +3,8 @@
 ## 1. Summary
 
 ROBX is an out-of-order RV32IMAC core with Zicsr, Zifencei and the counters `cycle` and `instret`, in machine mode. The results belong to RTL commit `27decbe`;
-later commits change only comments in `rtl/` and `shared/`. Results of the release before, RTL `eb6051c`, carry its name. The two
-differ in the fetch unit: `27decbe` adds the tagged predictor tables.
+later commits change only comments in `rtl/` and `shared/`. Results marked "without tables" are those of `TAGE_N` = 0,
+measured on RTL `eb6051c`, which has the same cycle counts.
 
 | Test | What it checks | Amount | Result | Section |
 | :--- | :--- | :--- | :--- | :---: |
@@ -42,7 +42,7 @@ differ in the fetch unit: `27decbe` adds the tagged predictor tables.
 | `build_rvfi.sh` | Consistency of the retirement trace of both channels, and a negative control | 2 | 0 | pass |
 | `run_debug.sh` | Halt, register read and write, resume, with a check that must fail | 1 | 2 | pass |
 | `run_halt_predict.sh` | Halts and resumes at random moments while the tables correct the fetch: the same instructions and results as a core that is never halted; memories that answer at once and at random | 2 | 0 | pass |
-| `run_directed.sh` | Defects found, interrupts, CSRs, counters | 18 | 0 | pass |
+| `run_directed.sh` | Devices, traps, interrupts, CSRs, counters | 18 | 0 | pass |
 
 The two FAIL lines of `run_debug.sh` belong to its negative control: a comparison with a wrong value that must fail.
 
@@ -66,7 +66,6 @@ The two FAIL lines of `run_debug.sh` belong to its negative control: a compariso
 | `wfi`, `hint` | `WFI` and the compressed HINT encodings are legal |
 | `halt_stress` | Debug halts at random moments neither drop nor repeat an instruction |
 
-`device_order` fails on commit `40df2ff`, the version with the defect, and passes since the fix (section 14).
 
 The other scripts of section 2 run these programs:
 
@@ -241,7 +240,7 @@ missing, or if the halfword buffer and the list of targets do not fit together i
 | A return undone in the return stack | 800 |
 | In the same cycle as a correction by the core, which goes first | 360 |
 
-**Halts during corrections.** `halt_stress` (457,149 halts, the same number on the release before) runs a program without corrections;
+**Halts during corrections.** `halt_stress` (457,149 halts) runs a program without corrections;
 `run_halt_predict.sh` is the test for halts during them. A planted error in the address at which the core goes on after such a halt is
 found by it in 20 of 20 patterns. It runs two cores with the same program, one
 halted again and again, the other never halted and without tables, and compares every retired instruction. A third of the halts waits
@@ -294,12 +293,12 @@ The seven without a wrong result:
 | Planted | Why no result can be wrong |
 | :--- | :--- |
 | `an_late_source` | A multiply or divide into x0 announces a result. A reader waits only for an instruction that the rename table names, and one without destination is never entered there. The bench checks in every cycle that nobody waits for it. Same cycles as the unchanged RTL |
-| `f_ptr` | A return after a return is predicted with the wrong address. Every prediction is checked when the jump executes, so this costs time only: Dhrystone falls from 2.825 to 2.641 DMIPS/MHz in simulation, results correct (measured on the release before) |
+| `f_ptr` | A return after a return is predicted with the wrong address. Every prediction is checked when the jump executes, so this costs time only: Dhrystone falls from 2.825 to 2.641 DMIPS/MHz in simulation, results correct (measured without tables) |
 | `ov_stack_not_restored` | A correction by the tagged tables does not undo a call or return in the return stack. Only predicted return addresses come from it, and every one is checked when the jump executes, so this costs time only: 132,708 instead of 132,488 cycles in the test of the predictor tables, results correct |
 | `q_age_refill` | An age bit that is cleared twice. It is set only for an occupied place and cleared when that instruction leaves, so the second clearing never finds one. The bench checks in every cycle that the ages in each queue are a strict order. Same cycles as the unchanged RTL |
 | `q_wrong_lane` | An empty queue place loads data of the other instruction. Its valid bit stays 0, and it loads again before it is used. Same cycles as the unchanged RTL |
-| `q_younger_first` | The youngest ready instruction starts first. Every ready instruction has its operands, and branches, loads and stores keep their order by a separate rule, so this costs time only: CoreMark falls from 5.367 to 4.920 per MHz in simulation, results correct (measured on the release before) |
-| `sq_push_on_flush` | A store that executes in the cycle in which the wrong path is thrown away is written into the store queue. The new number of stores comes from the retired ones alone, so the entry is not counted, and its place is free. The bench checks in every cycle that the queue never holds fewer stores than have retired. The case occurred 2,255 times in 1,000,040 instructions; same cycles as the unchanged RTL (measured on the release before) |
+| `q_younger_first` | The youngest ready instruction starts first. Every ready instruction has its operands, and branches, loads and stores keep their order by a separate rule, so this costs time only: CoreMark falls from 5.367 to 4.920 per MHz in simulation, results correct (measured without tables) |
+| `sq_push_on_flush` | A store that executes in the cycle in which the wrong path is thrown away is written into the store queue. The new number of stores comes from the retired ones alone, so the entry is not counted, and its place is free. The bench checks in every cycle that the queue never holds fewer stores than have retired. The case occurred 2,255 times in 1,000,040 instructions; same cycles as the unchanged RTL (measured without tables) |
 
 **The 20 bugs in the correction by the tagged tables.** 19 can give a wrong result. The random programs find all of them,
 the regression test `build_predict.sh` alone finds 15.
@@ -360,22 +359,15 @@ end of the run.
 | List, matrix, state CRC | `0xe714`, `0x1fd7`, `0x8e3a` |
 | Final CRC, 7,700 iterations | `0x33ff` |
 
-| Version | Clock | CoreMark | Dhrystone |
-| :--- | :---: | :---: | :---: |
-| This version | 110 MHz | 5.953 per MHz, 654.8 | 2.818 DMIPS/MHz, 309.9 DMIPS |
-| Release before | 105 MHz | 5.571 per MHz, 584.9 | 2.818 DMIPS/MHz, 295.8 DMIPS |
-
-**Board and short simulation.** The same three versions on the board (the two with tables at 110 MHz, the release before at
-105 MHz) and in a simulation of 2 iterations of CoreMark and 600 runs of Dhrystone. In brackets: against the release before.
+**Board and short simulation.** Both settings of `TAGE_BIM` on the board at 110 MHz and in a simulation of 2 iterations of
+CoreMark and 600 runs of Dhrystone.
 
 | | CoreMark/MHz, board | CoreMark/MHz, short simulation | DMIPS/MHz, board | DMIPS/MHz, short simulation |
 | :--- | :---: | :---: | :---: | :---: |
-| Release before | 5.571 | 5.367 | 2.818 | 2.825 |
-| **Default (`TAGE_BIM=0`)** | **5.953 (+6.9 %)** | 5.672 (+5.7 %) | **2.818 (0.0 %)** | 2.825 (0.0 %) |
-| `TAGE_BIM=1` | 5.831 (+4.7 %) | 5.740 (+7.0 %) | 2.803 (-0.5 %) | 2.811 (-0.5 %) |
+| **Default (`TAGE_BIM=0`)** | **5.953** | 5.672 | **2.818** | 2.825 |
+| `TAGE_BIM=1` | 5.831 | 5.740 | 2.803 | 2.811 |
 
-The two differ in both directions: the default gains more on the board, `TAGE_BIM=1` less. On the board the default is the
-best in CoreMark, and in Dhrystone it equals the release before.
+On the board the default is faster in both programs; in the short simulation `TAGE_BIM=1` is faster in CoreMark.
 
 ## 11. Benchmarks in simulation
 
@@ -385,8 +377,8 @@ The benchmark SoC of section 10 in Verilator.
 
 | CoreMark 2 iterations, Dhrystone 600 runs | CoreMark/MHz | Wrong branches | DMIPS/MHz | Wrong branches |
 | :--- | :---: | ---: | :---: | ---: |
-| Release before, or `TAGE_N=0` (the same number of cycles) | 5.367 | 13,049 of 115,771 | 2.825 | 556 of 32,522 |
-| This version | **5.672** | 9,567 of 115,782 | **2.825** | 310 of 32,602 |
+| Without tables (`TAGE_N=0`) | 5.367 | 13,049 of 115,771 | 2.825 | 556 of 32,522 |
+| Default | **5.672** | 9,567 of 115,782 | **2.825** | 310 of 32,602 |
 | `TAGE_BIM=1` | 5.740 | 8,398 of 115,833 | 2.811 | 239 of 32,639 |
 
 ### Embench in simulation
@@ -394,7 +386,7 @@ The benchmark SoC of section 10 in Verilator.
 Embench 1.0, 19 programs, GCC 14.2.0, `-O2 -mcmodel=medany -ffunction-sections -fdata-sections`, `CPU_MHZ=1`, `WARMUP_HEAT=1`, on the
 benchmark SoC. Cycles of the timed part.
 
-| Program | RV32IM: cycles before | now | faster | wrong branches before | now | RV32IMAC: faster | wrong branches before | now |
+| Program | RV32IM: cycles without tables | default | faster | wrong branches without tables | default | RV32IMAC: faster | wrong branches without tables | default |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | aha-mont64 | 2,783,932 | 2,944,880 | -5.5 % | 62,701 | 80,837 | +6.9 % | 60,164 | 15,036 |
 | crc32 | 2,613,989 | 2,613,845 | +0.0 % | 192 | 174 | +0.0 % | 193 | 176 |
@@ -417,9 +409,9 @@ benchmark SoC. Cycles of the timed part.
 | wikisort | 993,585 | 992,686 | +0.1 % | 4,506 | 4,218 | +0.1 % | 4,011 | 3,610 |
 | **Geometric mean, sum** | | | **+1.6 %** | 627,079 | 489,853 | **+2.0 %** | 632,810 | 429,573 |
 
-"Faster" is cycles before divided by cycles now, minus 1. With `TAGE_BIM=1` the means are +0.5 % and +1.0 %.
+"Faster" is cycles without tables divided by cycles of the default, minus 1. With `TAGE_BIM=1` the means are +0.5 % and +1.0 %.
 
-Embench on the release before with other options, score relative to the Embench reference (Cortex-M4) per MHz, geometric mean of the 19 programs:
+Embench without tables and with other options, score relative to the Embench reference (Cortex-M4) per MHz, geometric mean of the 19 programs:
 
 | Options | `rv32im` | `rv32imac` |
 | :--- | :---: | :---: |
@@ -431,7 +423,7 @@ Repeated runs of `crc32` and `nsichneu` gave the same cycle counts, and with fou
 
 ### Slow data memory in simulation
 
-Measured on the release before. The same benchmark SoC with a data memory that answers later (short
+Measured without tables. The same benchmark SoC with a data memory that answers later (short
 runs: CoreMark 2 iterations, Dhrystone 600 runs; `VARGS=-GDLAT=<n> fpga/arty_bench/sim.sh`):
 
 | Answer after | CoreMark/MHz | DMIPS/MHz |
@@ -447,17 +439,17 @@ runs: CoreMark 2 iterations, Dhrystone 600 runs; `VARGS=-GDLAT=<n> fpga/arty_ben
 AMD Vivado 2023.2, `xc7a100tcsg324-1`, benchmark SoC after place and route with `fpga/arty_bench/scripts/build.tcl`, which made the bitstream that
 ran on the board.
 
-| | This version | Release before |
-| :--- | ---: | ---: |
-| Clock | 110 MHz | 105 MHz |
-| Worst setup slack | +0.251 ns | +0.392 ns |
-| Worst hold slack | +0.035 ns | +0.070 ns |
-| LUTs of the core | 15,648 | 13,712 |
-| Registers | 6,417 | 6,069 |
-| DSP blocks | 4 | 4 |
-| Block RAM | 2 x 36 Kbit, 2 x 18 Kbit | 2 x 36 Kbit, 2 x 18 Kbit |
+| | Result |
+| :--- | ---: |
+| Clock | 110 MHz |
+| Worst setup slack | +0.251 ns |
+| Worst hold slack | +0.035 ns |
+| LUTs of the core | 15,648 |
+| Registers | 6,417 |
+| DSP blocks | 4 |
+| Block RAM | 2 x 36 Kbit, 2 x 18 Kbit |
 
-Parts of the core, this version:
+Parts of the core:
 
 | Part | LUTs | of these memory | Registers |
 | :--- | ---: | ---: | ---: |
@@ -477,14 +469,7 @@ Parts of the core, this version:
 | Main round | 5.036 | 14.2.0 | 9 / 9 scripts |
 | Versions of the GitHub test (Ubuntu 24.04) | 5.020 | 13.2.0 | 9 / 9 scripts |
 
-## 14. Errors found and fixed
-
-| Error | Found by | Fixed in | Test that covers it |
-| :--- | :--- | :--- | :--- |
-| A load from a device register took the value of an older store from the store queue | Architecture test `Sm_Zicntr_mtime` | `b714b6a` | `device_order`, random programs with device regions |
-| A queue with exactly one free place took the younger of two instructions | CoreMark in simulation | before `eb6051c`, in uncommitted RTL | Random programs that keep every queue full |
-
-## 15. Reproducing the results
+## 14. Reproducing the results
 
 ```bash
 ./run_tests.sh                                  # section 2, needs Verilator and a RISC-V GCC

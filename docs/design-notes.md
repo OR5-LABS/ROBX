@@ -29,7 +29,7 @@ An entry holds an 8-bit tag, a 3-bit counter and a 2-bit usefulness value. Index
 mixed with the last 6, 14 or 35 bits of the history. The table with the longest history that has the tag decides; an
 entry that is new and has not been useful yet is passed over. If no table has the tag, step 1 stays as it is.
 
-**Why the correction comes one cycle later.** The slowest paths of the release before start at the block RAM of the
+**Why the correction comes one cycle later.** Without the tables, the slowest paths start at the block RAM of the
 predictor; one group of them goes through the choice of the target to the address of the instruction memory. The history of a block is complete
 only when the block before it has been predicted, so a lookup in the same cycle would come behind that path. The
 tables are therefore looked up from registers while the block is on the memory outputs, and the answer ends in a
@@ -64,26 +64,23 @@ The tables keep their contents during a reset. A prediction is never trusted: ex
 halfword buffer, the list of targets and the fetch address describe the same path, and that a debug halt during a correction
 goes on at the right address. This is what the new tests aim at ([tests.md](../tests.md)).
 
-### What was tried
+### Choice of the configuration
 
-Three versions ran on the board (CoreMark for more than 10 seconds, the two with tables at 110 MHz, the release before at
-105 MHz) and in a **short simulation** of the benchmark SoC (CoreMark 2 iterations, Dhrystone 600 runs). In brackets: against the
-release before.
+Both settings of `TAGE_BIM` ran on the board at 110 MHz (CoreMark for more than 10 seconds) and in a **short simulation** of the
+benchmark SoC (CoreMark 2 iterations, Dhrystone 600 runs).
 
 | | CoreMark/MHz, board | CoreMark/MHz, short simulation | DMIPS/MHz, board | DMIPS/MHz, short simulation |
 | :--- | :---: | :---: | :---: | :---: |
-| Release before | 5.571 | 5.367 | 2.818 | 2.825 |
-| **Default (`TAGE_BIM=0`)** | **5.953 (+6.9 %)** | 5.672 (+5.7 %) | **2.818 (0.0 %)** | 2.825 (0.0 %) |
-| `TAGE_BIM=1` | 5.831 (+4.7 %) | 5.740 (+7.0 %) | 2.803 (-0.5 %) | 2.811 (-0.5 %) |
+| **Default (`TAGE_BIM=0`)** | **5.953** | 5.672 | **2.818** | 2.825 |
+| `TAGE_BIM=1` | 5.831 | 5.740 | 2.803 | 2.811 |
 
-The two measurements differ in both directions: the default gains more on the board than in the short simulation, `TAGE_BIM=1`
-gains less. On the board the default is the best of the three in CoreMark, and equal to the release before in Dhrystone.
+On the board the default is faster in both programs; in the short simulation `TAGE_BIM=1` is faster in CoreMark.
 
 The other variants were measured in the **short simulation**. The default was chosen by the results on the board:
 
 | Variant | CoreMark/MHz | Wrong branches | Corrections | DMIPS/MHz |
 |---|---:|---:|---:|---:|
-| no tables (`TAGE_N=0`, release before) | 5.367 | 13,049 of 115,771 | 0 | 2.825 |
+| no tables (`TAGE_N=0`) | 5.367 | 13,049 of 115,771 | 0 | 2.825 |
 | **default: 3 tables, 256 entries, 6/14/35** | **5.672** | 9,567 | 5,661 | **2.825** |
 | 2-bit counters without history (`TAGE_BIM=1`) | 5.740 | 8,398 | 8,287 | 2.811 |
 | the same, 1 table, history 14 | 5.568 | 10,225 | 4,431 | 2.811 |
@@ -93,7 +90,7 @@ The other variants were measured in the **short simulation**. The default was ch
 | the same, 3 tables, 4/12/35 | 5.713 | 8,643 | 8,753 | 2.811 |
 
 - **Why `TAGE_BIM=0` is the default.** It is ahead on the board in CoreMark and in Dhrystone. In Embench (19 programs, simulation) the default is 1.6 % (RV32IM)
-  and 2.0 % (RV32IMAC) faster than the release before, `TAGE_BIM=1` only 0.5 % and 1.0 %, with two programs about 5 %
+  and 2.0 % (RV32IMAC) faster than without tables, `TAGE_BIM=1` only 0.5 % and 1.0 %, with two programs about 5 %
   slower. A likely reason: counters with history predict short loops with a fixed count well; without it the tables have to
   correct them, and each correction costs a cycle.
 - 512 entries bring 0.6 % CoreMark in the short simulation (with `TAGE_BIM=1`) for twice the memory.
@@ -176,21 +173,6 @@ and any other field value trap as illegal instructions.
 - The same values are on the output ports `sb_busy_mask`, `sb_ooo_count`, `rob_late`, `rob_occupancy`,
   `rob_commit_id`.
 
-## Differences from the earlier ROBX
-
-| Earlier core | Now |
-|---|---|
-| RV32IM with compressed and atomic instructions, no CSR file, `ECALL` and `EBREAK` trap to address 0 | RV32IMAC_Zicsr_Zifencei_Zicntr, machine mode, `mtvec`, three interrupts |
-| Combinational memories | Clocked memories, any answer time for data |
-| One instruction per cycle, issued in order | Two per cycle, issued out of order |
-| `SBSNAP`, `SBBUSY`: busy until the writer retired | Busy until the value exists |
-| `SBLATE`: state when the instruction issued, after older branches | State when it passes D |
-| Unknown and reserved encodings executed as something else or ignored | They trap |
-| One RVFI channel, always present; one retire port | Two channels with `-DRISCV_FORMAL`; two retire ports |
-| Stores visible to devices when they retire | Some cycles later; `FENCE` waits for them |
-
-The debug port (halt, resume, register access) is unchanged.
-
 ## Parameters
 
 | Parameter | Default | Meaning |
@@ -202,7 +184,7 @@ The debug port (halt, resume, register access) is unchanged.
 | `IO_REGION` | `16'h7E7E` | device regions: all but the top digits 0, 7, 8 and F |
 | `SQ_N`, `LQW` | 4, 3 | places in the store queue; log2 of the loads on the way |
 | `BTB_BITS`, `BTB_TAG` | 9, 6 | index and tag bits of the target entries |
-| `TAGE_N` | 3 | tagged predictor tables, 0 to 3; with 0 the predictor is that of the release before, cycle for cycle |
+| `TAGE_N` | 3 | tagged predictor tables, 0 to 3; with 0 the predictor has step 1 only |
 | `TAGE_BITS` | 7 | index bits of each of the two banks of a table |
 | `TAGE_H1`, `TAGE_H2`, `TAGE_H3` | 6, 14, 35 | history lengths, rising |
 | `TAGE_BIM` | 0 | 1: the 2-bit counters are read without history |

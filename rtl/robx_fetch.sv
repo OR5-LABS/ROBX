@@ -25,7 +25,7 @@
 //   hist belongs to the block on the outputs, histp to the block before it, xh to the
 //   transfers that have executed; a correction from the core copies xh.
 //   Training computes index and tag again from xh, so nothing travels with the instruction.
-// TAGE_N = 0 removes all of it: the predictor of the release before (RTL eb6051c), cycle for cycle.
+// TAGE_N = 0 removes all of it.
 // ============================================================================
 `include "robx_pkg.sv"
 
