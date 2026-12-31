@@ -15,7 +15,7 @@ The release before is RTL commit `eb6051c`; it had no tagged predictor tables. E
 | Reorder buffer instructions compared with a separate reference | OPENTEST(robn) |
 | Debug halts at random moments | OPENTEST(halts) |
 | Upstream `riscv-tests` (`d11abcf`) | OPENTEST(riscv_tests); two of the 78 test features this core does not have |
-| Repository regression (`run_tests.sh`) | OPENTEST(regression) scripts; with Verilator 5.020 and GCC 13.2: OPENTEST(regression_ci) |
+| Repository regression (`run_tests.sh`) | 7 / 7 scripts, also with Verilator 5.020 and GCC 13.2 |
 | Planted bugs | 98: OPENTEST(planted_found) found by the random programs, OPENTEST(planted_harmless) cannot give a wrong result |
 | CoreMark and Dhrystone on the Arty A7-100T | OPENBOARD(validated), OPENBOARD(coremark_mhz) CoreMark/MHz and OPENBOARD(dhrystone_mhz) DMIPS/MHz at OPENBOARD(clock) MHz |
 

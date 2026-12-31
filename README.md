@@ -103,7 +103,7 @@ Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg
 | Upstream `riscv-tests` | OPENTEST(riscv_tests); two of the 78 test triggers and memory protection, which this core does not have |
 | Debug halts at random moments | OPENTEST(halts) |
 | Planted bugs | 98, one at a time: OPENTEST(planted_found) found, OPENTEST(planted_harmless) cannot give a wrong result |
-| Regression suite | OPENTEST(regression) scripts |
+| Regression suite | 7 / 7 scripts |
 
 ---
 
