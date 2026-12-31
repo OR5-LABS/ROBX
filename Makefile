@@ -5,7 +5,7 @@
 SHELL := /usr/bin/env bash
 PYTHON ?= python3
 
-.PHONY: all sim test debug rob perf rvfi directed clean help
+.PHONY: all sim test debug rob perf predict rvfi directed clean help
 
 all: sim
 
@@ -23,6 +23,9 @@ rob:
 
 perf:
 	./build_perf.sh
+
+predict:
+	./build_predict.sh
 
 rvfi:
 	./build_rvfi.sh
@@ -42,6 +45,7 @@ help:
 	@echo "  make debug      - Check debug halt, register access and resume"
 	@echo "  make rob        - Check completion order, commit order, recovery and traps"
 	@echo "  make perf       - Print the cycle count of a multiply and divide loop"
+	@echo "  make predict    - Check that the tagged predictor tables correct the fetch"
 	@echo "  make directed   - Run the directed tests"
 	@echo "  make rvfi       - Run RISC-V Formal Interface trace verification"
 	@echo "  make clean      - Clean all build and simulation artifacts"
