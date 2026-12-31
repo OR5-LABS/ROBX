@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# run_directed.sh — directed tests (sw/directed/*.S), one program per bug found by the
-# architecture tests, random co-simulation or review. Each stores 1 to tohost on success.
+# run_directed.sh — directed tests (sw/directed/*.S), for bugs found by the
+# architecture tests, random co-simulation or review, and for interrupts, CSRs and counters. Each stores 1 to tohost on success.
 set -euo pipefail
 cd "$(dirname "$0")"
 PFX=""

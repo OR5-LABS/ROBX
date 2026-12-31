@@ -1,24 +1,21 @@
 # robx_rob.S — directed self-checking test for the ROBX ROB:
 #   OUT-OF-ORDER EXECUTION + IN-ORDER COMMIT (precise state) + PRECISE TRAP.
 #
-# ROBX now has a REORDER BUFFER. Instructions ISSUE in program order,
-# EXECUTE/COMPLETE out of order (a div finishes many cycles after younger
-# single-cycle ops), but RETIRE (commit to the architectural regfile / memory)
-# strictly IN PROGRAM ORDER from the ROB head. Traps are PRECISE: when an older
-# instruction traps at commit, all younger ROB entries are FLUSHED and never
-# commit (their already-computed results are discarded).
+# Instructions start and finish out of order (a div finishes many cycles after younger
+# single-cycle instructions) but retire in program order. ECALL waits until everything
+# older has retired, and nothing younger starts before it is done, so the trap is precise.
 #
 # Custom-0 (opcode 0x0B) surfaces the ROB:
 #   SBSNAP rd      f3=0 : rd <- register busy bitmask
-#   SBOOO  rd      f3=1 : rd <- count of OUT-OF-ORDER COMPLETIONS
+#   SBOOO  rd      f3=1 : rd <- number of instructions that finished while an older one was unfinished
 #   SBBUSY rd,rs1  f3=2 : rd <- busy[rs1[4:0]]
-#   SBLATE rd      f3=3 : rd <- LIVE # of ROB entries DONE-but-WAITING behind an
+#   SBLATE rd      f3=3 : rd <- number of ROB entries DONE-but-WAITING behind an
 #                                OLDER not-done entry (younger ops that finished
 #                                ahead of an in-flight div, held by in-order commit)
 #   ROBOCC rd      f3=4 : rd <- current ROB occupancy
 #   ROBHID rd      f3=5 : rd <- in-order commit id (committed-instruction count)
 #
-# The trap phase uses a memory PHASE FLAG so the flush-redirect to PC=0
+# The trap phase uses a memory PHASE FLAG so that the trap to address 0 (mtvec after reset)
 # re-enters _start once and dispatches to the post-trap check (no infinite loop).
 #
 # Any mismatch -> `fail` (tohost=2). All pass -> tohost=1.
@@ -37,8 +34,8 @@ _start:
     beq  t0, t1, trap_check
 
     # =====================================================================
-    # (A) BASELINE: a mul with a dependent consumer. In-order commit means the
-    #     consumer stalls until the producer RETIRES, then sees the real value.
+    # (A) BASELINE: a mul with a dependent consumer. The consumer waits
+    #     for the result of the mul and must see the real value.
     # =====================================================================
     li   t0, 7
     li   t1, 5
@@ -54,17 +51,13 @@ _start:
     # (B) OoO-EXECUTION / IN-ORDER-COMMIT PROOF via SBLATE.  (NEGATIVE CONTROL)
     #     Launch a LONG div, then issue exactly 9 INDEPENDENT single-cycle ops.
     #     They COMPLETE in the ROB long before the div, but IN-ORDER COMMIT holds
-    #     them: they are DONE-but-WAITING. SBLATE must read not 0.
+    #     them: they are DONE-but-WAITING. SBLATE must not read 0.
     #
     #     If commit were OUT OF ORDER, those 9 would retire immediately and leave
-    #     the ROB, so SBLATE would read 0 -> the bne below would TRIP. A read of
-    #     9 is only possible under OoO-completion + IN-ORDER-COMMIT.
+    #     the ROB, so SBLATE would read 0 and the beqz below would branch to fail.
     # =====================================================================
     #     The 9 overtaking ops must be MUTUALLY INDEPENDENT (distinct dest regs,
-    #     sourced from x0 immediates) — under IN-ORDER COMMIT a dependent op can
-    #     only issue after its producer COMMITS, and the producer here can't
-    #     commit until the div does, so a dependent chain would serialize and
-    #     NOT accumulate in the ROB. Independent ops all issue+complete+wait.
+    #     sourced from x0 immediates), so that none waits for another.
     li   a0, 0x00090000
     li   a1, 3
     div  a2, a0, a1        # 0x90000/3 = 0x30000 (LONG; a2=x12)

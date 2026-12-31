@@ -1,10 +1,10 @@
 // ============================================================================
-// tb_robx_debug.sv — self-checking RISC-V Debug-Module testbench for the
+// tb_robx_debug.sv — self-checking testbench for the debug port of the
 // out-of-order core robx_core.
 //
 // ROBX exposes a HART-SIDE debug port (haltreq / resumereq / abstract-GPR
-// command) that is only present under -DRISCV_DEBUG, so the compliance / SoC
-// build is byte-for-byte unaffected. This TB instantiates robx_core DIRECTLY
+// command) that is only present under -DRISCV_DEBUG, so other
+// builds do not contain it. This TB instantiates robx_core DIRECTLY
 // with a small imem/dmem model and drives that debug port:
 //
 //   1. Run a counter loop (x1++ ; store x1 -> DRAM ; loop) for a while.

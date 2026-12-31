@@ -7,8 +7,6 @@
 //   A third of the halts comes one to four cycles after the resume, a third after 1 to 60 cycles,
 //   and a third waits for a correction and comes 0 to 3 cycles after its start, or one before it.
 //   PASS needs corrections, and halts of every kind that is counted.
-//   tb_robx_halt.sv with halt_stress.S halts at random moments too, but its program has no branch
-//   that the tables correct.
 `timescale 1ns/1ps
 module tb_robx_halt_predict #(parameter int STALL = 0, parameter int unsigned TAGE_BITS = 7);
   logic clk = 1'b0; always #5 clk = ~clk;

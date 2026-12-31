@@ -49,5 +49,5 @@ help:
 	@echo "  make perf       - Print the cycle count of a multiply and divide loop"
 	@echo "  make predict    - Check the fetch corrections by the tagged predictor tables, also while halting"
 	@echo "  make directed   - Run the directed tests"
-	@echo "  make rvfi       - Run RISC-V Formal Interface trace verification"
+	@echo "  make rvfi       - Check the RVFI trace in simulation"
 	@echo "  make clean      - Clean all build and simulation artifacts"

@@ -1,16 +1,9 @@
-# robx_bench2.S — branch-heavy benchmark isolating the BRANCH-PREDICTION win.
+# robx_bench2.S — cycle count of a loop with a branch that depends on a multiply, for
+# build_perf.sh robx_bench2.
 #
-# Each inner iteration:
-#   * ONE mul feeding a branch condition (the long-latency producer that makes
-#     the branch's operand busy -> without prediction the front-end FREEZES here)
-#   * a LONG run of MUTUALLY-INDEPENDENT ALU ops (no MDU) that can fill the OoO
-#     window and RETIRE while the mul is still crunching — this is the work the
-#     predictor lets flow past the stalled branch.
-#   * a highly-biased conditional branch on the mul result.
-# The independent ALU work per iteration (>> mul latency) means: WITHOUT the
-# predictor the front-end stalls on the branch and the ALU work cannot start
-# until the mul commits; WITH the predictor the branch issues speculatively and
-# the ALU work overlaps the mul latency.
+# Each inner iteration: one mul that feeds a branch condition, a long run of independent ALU
+# instructions, and a branch on the product that nearly always goes the same way. With a right
+# prediction the ALU instructions do not wait for the multiply.
 #
     .section .text.init, "ax"
     .globl _start

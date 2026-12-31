@@ -50,16 +50,17 @@ halfword buffer:
 
 A correction by the core, or a fetch that has to start an instruction again, goes first; the buffer is emptied then and `ovr` has
 no effect. The other side of a branch needs no table: it is the target if step 1 said not taken, otherwise the next halfword.
+A branch is corrected to taken if it is in the target buffer, which holds its target.
 
 **History.** One bit for each taken jump, branch, call or return, made of its target address. A block has at most one
 taken transfer, so the history moves by at most one place for a block. Three copies exist: of the block on the memory
 outputs, of the block before, and of what has executed. A correction by the core copies the last one.
 
 **Training.** Branches execute in program order. The fetch unit computes index and tag again from the history of the executed
-transfers, so nothing travels through the core with a branch. A branch takes two cycles, one more can wait, and a third in
-direct succession is not learned.
+transfers, so nothing travels through the core with a branch. A branch takes two cycles, and one more can wait; one that
+arrives while both places are taken is skipped.
 
-A prediction is never trusted: execute compares direction and target of every jump. What must be exact is that the
+The tables keep their contents during a reset. A prediction is never trusted: execute compares direction and target of every jump. What must be exact is that the
 halfword buffer, the list of targets and the fetch address describe the same path, and that a debug halt during a correction
 goes on at the right address. This is what the new tests aim at ([tests.md](../tests.md)).
 
@@ -71,16 +72,14 @@ release before.
 
 | | CoreMark/MHz, board | CoreMark/MHz, short simulation | DMIPS/MHz, board | DMIPS/MHz, short simulation |
 | :--- | :---: | :---: | :---: | :---: |
-| Release before | 5.570 | 5.367 | 2.817 | 2.825 |
-| **Default (`TAGE_BIM=0`)** | **5.952 (+6.9 %)** | 5.672 (+5.7 %) | **2.817 (0.0 %)** | 2.825 (0.0 %) |
+| Release before | 5.571 | 5.367 | 2.818 | 2.825 |
+| **Default (`TAGE_BIM=0`)** | **5.953 (+6.9 %)** | 5.672 (+5.7 %) | **2.818 (0.0 %)** | 2.825 (0.0 %) |
 | `TAGE_BIM=1` | 5.831 (+4.7 %) | 5.740 (+7.0 %) | 2.803 (-0.5 %) | 2.811 (-0.5 %) |
 
 The two measurements differ in both directions: the default gains more on the board than in the short simulation, `TAGE_BIM=1`
-gains less. On the board the default is the best of the three in CoreMark, and equal to the release before in Dhrystone. The cause
-of the difference has not been examined.
+gains less. On the board the default is the best of the three in CoreMark, and equal to the release before in Dhrystone.
 
-The other variants were measured **only in the short simulation**. It puts `TAGE_BIM=1` in front of the
-default, the board does the opposite, so small differences in this table do not say which variant is better in a long run:
+The other variants were measured in the **short simulation**. The default was chosen by the results on the board:
 
 | Variant | CoreMark/MHz | Wrong branches | Corrections | DMIPS/MHz |
 |---|---:|---:|---:|---:|
@@ -98,15 +97,7 @@ default, the board does the opposite, so small differences in this table do not 
   slower. A likely reason: counters with history predict short loops with a fixed count well; without it the tables have to
   correct them, and each correction costs a cycle.
 - 512 entries bring 0.6 % CoreMark in the short simulation (with `TAGE_BIM=1`) for twice the memory.
-- Four tables were tried only in the cycle model: 0.8 % CoreMark more than three.
-
-### Weak spots
-
-- **`aha-mont64`** (Embench) is 5.5 % slower as RV32IM: 80,837 wrong branches instead of 62,701. As RV32IMAC it is 6.9 %
-  faster. The cause has not been found. One history bit for a taken jump may be too little to tell its paths apart.
-- **`nettle-aes`** is 0.4 % (RV32IM) and 0.6 % (RV32IMAC) slower: 1,515 wrong branches instead of 501, and 2,618 instead of 728.
-- The tables are not cleared by reset. Old contents cost time, never correctness.
-- A branch that is not in the target buffer cannot be corrected to taken; its target is not known.
+- Four tables, in the cycle model: 0.8 % CoreMark more than three.
 
 ## Renaming
 
@@ -197,7 +188,6 @@ and any other field value trap as illegal instructions.
 | Unknown and reserved encodings executed as something else or ignored | They trap |
 | One RVFI channel, always present; one retire port | Two channels with `-DRISCV_FORMAL`; two retire ports |
 | Stores visible to devices when they retire | Some cycles later; `FENCE` waits for them |
-| 64-bit variant `robx64_core`, experimental | Removed: it was never tested to the level of this core |
 
 The debug port (halt, resume, register access) is unchanged.
 

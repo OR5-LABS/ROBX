@@ -2,87 +2,68 @@
 
 # ROBX
 
-**Out-of-Order RV32IMAC RISC-V Core with Reorder Buffer**
+**Out-of-order RV32IMAC core that fetches, renames and retires two instructions per cycle, for single-thread performance on FPGAs**
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow" alt="License: MIT"/></a>
-  <a href="https://www.linkedin.com/company/open-risc-v/"><img src="https://img.shields.io/badge/LinkedIn-Follow-0077B5?logo=linkedin&logoColor=white" alt="LinkedIn Follow"/></a>
-  <a href="https://or5.org"><img src="https://img.shields.io/badge/Visit-or5.org-purple?logo=google-chrome&logoColor=white" alt="Visit or5.org"/></a>
+  <img src="https://img.shields.io/badge/ISA-RV32IMAC-orange" alt="ISA"/>
+  <img src="https://img.shields.io/badge/Pipeline-Out--of--order-purple" alt="Pipeline"/>
+  <img src="https://img.shields.io/badge/CoreMark%2FMHz-5.95-0969da" alt="CoreMark/MHz"/>
+  <img src="https://img.shields.io/badge/DMIPS%2FMHz-2.82-0969da" alt="DMIPS/MHz"/>
+  <img src="https://img.shields.io/badge/Artix--7-110%20MHz-0969da" alt="Artix-7 clock"/>
+  <a href="https://github.com/OR5-LABS/ROBX/actions/workflows/ci.yml"><img src="https://github.com/OR5-LABS/ROBX/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+  <img src="https://img.shields.io/badge/License-MIT-green" alt="License"/>
+  <a href="https://www.linkedin.com/company/open-risc-v/"><img src="https://img.shields.io/badge/LinkedIn-Follow-0077B5" alt="LinkedIn"/></a>
+  <a href="https://or5.org"><img src="https://img.shields.io/badge/Visit-or5.org-brightgreen" alt="or5.org"/></a>
 </p>
 
 </div>
 
-An **RV32IMAC** core written in SystemVerilog that executes instructions out of order and retires them in program order, two per cycle. No third-party RTL dependencies.
-
----
+![Block diagram of ROBX: fetch, rename, select, execute, result and commit, with reorder buffer and store queue](diagram.svg)
 
 ## Overview
 
+ROBX executes instructions as soon as their operands are ready and retires them in program order, two per cycle. Register renaming, three instruction queues and a store queue keep the units busy behind loads, multiplies and divides. A two-step branch predictor supplies the fetch unit, and six custom instructions show the state of the reorder buffer to software.
+
 | | |
 | :--- | :--- |
-| **ISA** | `RV32IMAC + Zicsr + Zifencei + Zicntr`, machine mode |
+| **ISA** | `RV32IMAC_Zicsr_Zifencei` |
 | **Pipeline** | Two fetch stages, rename and dispatch, select, execute, result, commit |
 | **Width** | 2 instructions fetched, renamed and retired per cycle; up to 3 started per cycle |
 | **Out-of-order engine** | Register renaming, 16-entry reorder buffer, three queues of four instructions |
-| **Execution units** | 2 ALUs, 1 branch unit, 1 pipelined multiplier, 1 divider, 1 load/store unit |
-| **Memory accesses** | Store queue with forwarding by byte; up to 8 loads on the way to a slow memory |
-| **Branch Predictor** | gshare (8,192 × 2-bit) + 1,024-entry BTB, both in block RAM; three tagged tables with longer history (3 × 256 entries, LUT RAM); 8-entry return address stack |
-| **Memory Interface** | Two instruction words per cycle; separate read and write port for data, any answer time |
+| **Execution units** | 2 ALUs, branch unit, pipelined multiplier, divider, load/store unit |
+| **Loads and stores** | 4-entry store queue with forwarding by byte; up to 8 loads on the way |
+| **Branch prediction** | 8,192-entry gshare, 1,024-entry BTB, three tagged tables of 256 entries, 8-entry return address stack |
+| **Privilege modes** | Machine (M) |
 | **Interrupts** | Machine timer, software and external |
-| **Memory Map** | 32 KB IMEM (`0x0000_0000`), 32 KB DRAM (`0x8000_0000`), Tohost (`0x2000_0000`) |
-| **Debug** | Halt, resume and register access (`-DRISCV_DEBUG`) |
-| **Formal** | Dual-channel RISC-V Formal Interface (`-DRISCV_FORMAL`) |
-| **Target FPGA** | Digilent Arty A7-100T (`xc7a100tcsg324-1`) |
-
----
+| **Memory interface** | Two instruction words per cycle; separate read and write ports for data with any answer time |
+| **Debug** | Port for halt, resume and register access (`-DRISCV_DEBUG`) |
+| **Target FPGA** | Digilent Arty A7-100T |
 
 ## Features
 
-- **Out-of-order start:** an instruction starts when its operands are ready; a load, multiply or divide holds up only what needs its result
+- **Out-of-order execution:** an instruction starts when its operands are ready, also before older loads, multiplies and divides have finished
 - **Precise state:** instructions retire in program order; traps and interrupts see an exact machine state
-- **Reorder buffer instructions:** six custom instructions show the registers in flight, the occupancy and the out-of-order completions to software
-- **Branch prediction in two steps:** the block RAM predictor chooses the next address; tagged tables with histories of 6, 14 and 35 taken jumps check it and correct the fetch one cycle later
-- **Loads and stores:** misaligned ones complete in hardware, without a trap; a load takes its bytes from waiting stores
-- **Devices:** accesses to device regions happen once and in program order
-- **Counters:** `mcycle` and `minstret`, 64 bits wide
-- **Traps:** illegal and reserved encodings, accesses to missing or read-only CSRs, misaligned atomics
-
----
+- **Two-step branch prediction:** a block RAM predictor chooses the next address; tagged tables with long histories correct it one cycle later
+- **Misaligned loads and stores** complete in hardware
+- **Device regions:** every access to a device happens once and in program order
+- **Reorder buffer instructions:** registers in flight, occupancy and out-of-order completions, readable by software
+- **Counters:** `cycle`, `instret` and four programmable event counters, 64 bits wide
+- **Plain SystemVerilog** without third-party RTL
 
 ## Performance
 
-Measured on a Digilent Arty A7-100T at 110 MHz, code and data in on-chip block RAM, GCC 14.2.0. CoreMark uses the unmodified EEMBC sources and runs for more than 10 seconds; Dhrystone is built without inlining.
+Measured on a Digilent Arty A7-100T, code and data in block RAM, GCC 14.2.0, `rv32im`, unmodified EEMBC CoreMark sources.
 
-| Benchmark | Score | at 110 MHz | Release before, 105 MHz |
-| :--- | :---: | :---: | :---: |
-| CoreMark, `rv32im` | **5.952 CoreMark/MHz** | 654.8 CoreMark | 5.570 CoreMark/MHz, 584.9 CoreMark |
-| Dhrystone 2.1 | **2.817 DMIPS/MHz** | 309.9 DMIPS | 2.817 DMIPS/MHz, 295.8 DMIPS |
+| Benchmark | 110 MHz | Per MHz |
+| :--- | :---: | :---: |
+| CoreMark | **654.8** | 5.953 |
+| Dhrystone 2.1 | **309.9 DMIPS** | 2.818 |
 
-Embench 1.0, 19 programs, **in simulation, not on the board**: on average 1.6 % (`rv32im`) and 2.0 % (`rv32imac`) fewer
-cycles than the release before. One program, `aha-mont64`, is 5.5 % slower as `rv32im`; the list is in
-[tests.md](tests.md#embench-in-simulation).
-
-Board logs and the steps to reproduce the scores: [fpga/arty_bench/](fpga/arty_bench/). Details: [tests.md](tests.md).
-
----
-
-## Parameters of the branch prediction
-
-| Parameter | Default | Meaning |
-| :--- | :---: | :--- |
-| `TAGE_N` | 3 | Tagged tables, 0 to 3. With 0 the core is the release before, cycle for cycle |
-| `TAGE_BITS` | 7 | Index bits of each of the two banks of a table: 2 × 128 entries |
-| `TAGE_H1`, `TAGE_H2`, `TAGE_H3` | 6, 14, 35 | History lengths in taken jumps |
-| `TAGE_BIM` | 0 | 1: the 2-bit counters are read without history. Slower than the default in CoreMark and Dhrystone on the board and in Embench in simulation |
-
-How it works, what was tried and where it is weak: [docs/design-notes.md](docs/design-notes.md#branch-prediction). All
-parameters of the core: [docs/design-notes.md](docs/design-notes.md#parameters).
-
----
+Steps to repeat the runs: [fpga/arty_bench/](fpga/arty_bench/README.md).
 
 ## FPGA Implementation
 
-Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg324-1` (slowest speed grade).
+The core in the benchmark SoC, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg324-1`.
 
 | | |
 | :--- | :---: |
@@ -90,80 +71,91 @@ Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg
 | LUTs | 15,648 |
 | Registers | 6,417 |
 | DSP blocks | 4 |
-| Block RAM | 2 x 36 Kbit, 2 x 18 Kbit, for the branch predictor |
-
----
+| Block RAM | 2 × 36 Kbit, 2 × 18 Kbit |
 
 ## Verification
 
 | Method | Result |
 | :--- | :--- |
-| RISC-V architecture tests (`riscv-arch-test`, Sail reference) | **145 / 145** with `mtime` every second clock; 144 / 145 with `mtime` every clock ([reason](tests.md#3-risc-v-architecture-tests)) |
-| Random programs compared with Spike, interrupts and random memory times included | 77,282,157 instructions, 0 differences |
-| Upstream `riscv-tests` | 76 / 78; two of the 78 test triggers and memory protection, which this core does not have |
-| Debug halts at random moments | 400 patterns, 457,149 halts, 0 failures |
-| Debug halts while the predictor tables correct the fetch | 305,186 halts, 453,569 corrections, 0 differences |
-| Planted bugs | 98, one at a time: 91 found, 7 cannot give a wrong result |
-| Regression suite | 9 / 9 scripts |
+| RISC-V architecture tests (Sail reference), `mtime` advancing every second clock | **145 / 145** |
+| Random programs with interrupts and random memory times against Spike | 77,282,157 instructions, 0 differences |
+| Debug halts at random moments | 457,149 halts, and 305,186 during fetch corrections: 0 failures |
+| Upstream `riscv-tests` | 76 / 78 |
+| Planted bugs | 98: 91 found, 7 without a wrong result |
 
----
+Full report: [tests.md](tests.md).
 
-## Requirements
+## Getting Started
+
+### Requirements
 
 | Tool | Version | Purpose |
 | :--- | :--- | :--- |
-| **Verilator** | 5.0 or later | Cycle-accurate C++ simulation model |
+| **Verilator** | 5.020 or later | RTL simulation |
+| **RISC-V GCC** | 13.2 or later (`riscv-none-elf-*` or `riscv64-unknown-elf-*`) | Test programs and benchmarks |
 | **Python** | 3.10 or later | Test program conversion |
-| **RISC-V GCC** | `riscv-none-elf-*` or `riscv64-unknown-elf-*` | Test programs and benchmarks |
-| **Vivado** | 2023.2 or later *(optional)* | FPGA builds |
+| **Vivado** | 2023.2 *(optional)* | FPGA builds |
 
----
-
-## Build & Test
+### Build and test
 
 ```bash
-./build.sh        # smoke test
-./build_rob.sh    # reorder buffer: out-of-order completion, in-order commit, recovery, precise trap
-./build_perf.sh   # cycle counts of a multiply and divide loop
-./build_predict.sh # tagged predictor tables: every kind of correction, right results
-./build_target_list.sh   # a correction fills the list of predicted targets
+./build.sh               # smoke test
+./build_rob.sh           # reorder buffer: completion and commit order, recovery, precise trap
+./build_perf.sh          # cycle count of a multiply and divide loop
+./build_predict.sh       # corrections of the fetch by the tagged tables
+./build_target_list.sh   # a correction with a full list of predicted targets
 ./run_halt_predict.sh    # debug halts during corrections
-./build_rvfi.sh   # RVFI trace check + negative control
-./run_debug.sh    # debug halt, register access, resume + negative control
-./run_directed.sh # directed tests, one program per defect found
-./run_tests.sh    # regression checked against tests/expected.txt
+./build_rvfi.sh          # check of the RVFI trace
+./run_debug.sh           # debug halt, register access, resume
+./run_directed.sh        # devices, traps, CSRs, counters, interrupts
+./run_tests.sh           # all test scripts against tests/expected.txt
 ```
 
-`make` runs the smoke test; `make help` lists the shortcuts for the other scripts.
+## Reorder Buffer Instructions
 
----
+Opcode `custom-0` (`0x0B`), R format:
+
+| Instruction | `funct3` | Result |
+| :--- | :---: | :--- |
+| `SBSNAP rd` | 0 | Mask of the registers whose newest value is being computed |
+| `SBOOO rd` | 1 | Number of instructions that finished before an older one |
+| `SBBUSY rd, rs1` | 2 | Bit `rs1[4:0]` of the `SBSNAP` mask |
+| `SBLATE rd` | 3 | Finished instructions that wait behind an unfinished older one |
+| `ROBOCC rd` | 4 | Instructions in the reorder buffer |
+| `ROBHID rd` | 5 | Instructions retired since reset |
+
+Exact rules, all parameters and the inner structure: [docs/design-notes.md](docs/design-notes.md#reorder-buffer-instructions). Software places a `FENCE` between a store to a device and an instruction that depends on its effect.
 
 ## Repository Layout
 
-```text
+```
 ROBX/
 ├── rtl/
-│   ├── robx_pkg.sv             shared types
-│   ├── robx_fetch.sv           fetch, prediction, instruction queue
+│   ├── robx_fetch.sv           fetch, branch prediction, instruction queue
 │   ├── robx_core.sv            decode, renaming, execution, loads and stores, reorder buffer, traps
 │   ├── robx_rs.sv              one instruction queue
-│   ├── robx_alu.sv             ALU
-│   ├── robx_div.sv             divider
+│   ├── robx_alu.sv, _div.sv    ALU, divider
 │   ├── robx_csr.sv             CSR file
 │   ├── robx_regfile.sv         register file, 4 read and 2 write ports
-│   └── robx_soc.sv             SoC wrapper with IMEM/DRAM/tohost
+│   ├── robx_pkg.sv             shared types
+│   └── robx_soc.sv             simulation SoC with IMEM, DRAM and test devices
 ├── shared/three_sipp_esr/rtl/  shared package and expansion of 16-bit instructions
-├── tb/                         testbenches (smoke, reorder buffer, prediction, debug, halt, RVFI)
+├── tb/                         testbenches
+├── programs/                   smoke, reorder buffer, prediction and cycle-count programs
 ├── sw/directed/                directed test programs
-├── programs/                   smoke, reorder buffer, prediction and benchmark programs
-├── tests/                      regression baseline
-├── verif/                      architecture tests, comparison with Spike, results
-├── fpga/arty_bench/            benchmarks on the Arty A7-100T
+├── tests/                      regression baseline (expected.txt)
+├── verif/                      architecture tests and comparison with Spike
+├── fpga/arty_bench/            benchmark SoC for the Arty A7-100T
 └── docs/                       design notes
 ```
 
----
+## Documentation
+
+- [tests.md](tests.md): verification and test report
+- [docs/design-notes.md](docs/design-notes.md): pipeline, branch prediction, queues, loads and stores, parameters
+- [verif/README.md](verif/README.md): set-up of the architecture tests and the comparison with Spike
+- [fpga/arty_bench/README.md](fpga/arty_bench/README.md): benchmarks on the board
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+[MIT](LICENSE)

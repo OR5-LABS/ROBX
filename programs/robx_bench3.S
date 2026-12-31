@@ -1,15 +1,8 @@
-# robx_bench3.S — isolates the branch-prediction win on an OoO core where the
-# TRUE bottleneck is long-latency (MDU) throughput and branches sit BETWEEN the
-# long-latency ops.
+# robx_bench3.S — cycle count of a loop limited by the divider, for build_perf.sh robx_bench3.
 #
-# Pattern per iteration: several INDEPENDENT divides, each immediately followed
-# by a conditional branch that DEPENDS on that divide's result. Without a
-# predictor, branch[i] freezes the front-end until div[i] commits, so div[i+1]
-# cannot even ISSUE until then -> the divides fully serialize with a branch-
-# resolution gap between them. With the predictor, branch[i] issues
-# speculatively so div[i+1] issues into the MDU pipeline immediately -> the
-# front-end runs ahead and the divides issue back-to-back (MDU-bound, no branch
-# gap). Divides target DIFFERENT registers so they are mutually independent.
+# Each iteration: several independent divides, each followed by a conditional branch that
+# depends on its result. With right predictions the front end goes on, and the divides follow
+# each other in the divider, which does one at a time.
 #
     .section .text.init, "ax"
     .globl _start

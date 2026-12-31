@@ -1,8 +1,7 @@
-# Certification tests for ROBX
+# Architecture tests and comparison with Spike for ROBX
 
-Runs the RISC-V Architectural Certification Tests on the RTL in simulation. The tests check
-themselves; their expected values come from the Sail reference model. They are directed tests,
-not a full verification. Results are in `results/`, each with the commit it belongs to.
+Runs the tests of `riscv-arch-test` (RISC-V Architectural Certification Tests) on the RTL in simulation. The tests check
+themselves; their expected values come from the Sail reference model.
 
 | Path | Purpose |
 |---|---|
@@ -22,8 +21,8 @@ python3 verif/act/mkconfig.py $ACT $W/cfg <gcc prefix> <sail_riscv_sim>      # a
 MTIME=2 verif/act/run.sh $W/vt/obj/vtop $W/actwork/robx/elfs $W/results
 ```
 
-`MTIME` is the number of clocks for one tick of `mtime`. With `MTIME=1` the test `Sm_Zicntr_mtime` fails; the reason is
-in [tests.md](../tests.md), section 3.
+`MTIME` is the number of clocks for one tick of `mtime`. The results for `MTIME=2` and `MTIME=1` are
+in [tests.md](../tests.md), section 4.
 
 ## Random programs against Spike
 

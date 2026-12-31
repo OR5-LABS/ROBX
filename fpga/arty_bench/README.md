@@ -4,14 +4,13 @@ A minimal SoC around the core in this repository: 64 KB program and 32 KB data m
 a cycle counter and a UART.
 
 ```bash
-./bench.sh -f 110           # CoreMark: firmware, bitstream, program, capture the board's report
-./bench.sh -b dhrystone     # Dhrystone 2.1
+./bench.sh -f 110                # CoreMark: firmware, bitstream, program, capture the board's report
+./bench.sh -b dhrystone -f 110   # Dhrystone 2.1
 
 sw/build.sh coremark -n 10 -o build/cm.mem && ./sim.sh build/cm.mem    # same SoC in Verilator, no board
 ```
 
-The report is timed twice: by the cycle counter of the SoC, and by the PC, which records when each UART
-line arrives (`results/*.times.txt`).
+The report is timed twice: by the cycle counter of the SoC, and by the PC, from the arrival of the UART lines.
 
 `bench.sh` needs Vivado and `riscv-none-elf-gcc` on `PATH` and the board on USB. It stops if timing is not met.
 Clocks: 10 to 120 MHz in steps of 5. CoreMark runs for more than 10 seconds, as its rules require.
@@ -22,4 +21,4 @@ Only `sw/coremark/port/` is ours. CoreMark is (c) EEMBC; see [LICENSE.md](sw/cor
 `build.tcl` works with 0.4 ns of extra margin during placement and routing and checks the timing without it. If it
 ends a few hundredths of a nanosecond short, continue in its output directory: `vivado -mode batch -source
 <path>/scripts/polish.tcl -tclargs <MHz>` reopens the routed design and works on the last failing paths.
-The published bitstream was made with `build.tcl`.
+The bitstream of the published figures was made with `build.tcl`.

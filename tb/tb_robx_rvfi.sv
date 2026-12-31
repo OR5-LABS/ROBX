@@ -1,24 +1,23 @@
 // ============================================================================
 // tb_robx_rvfi.sv — self-checking RVFI testbench for the OUT-OF-ORDER ROBX
-//   core (scoreboard + reorder buffer, IN-ORDER commit).
-//     vvp sim/tb_robx_rvfi +IMEM=programs/build/robx_smoke.hex
+//   core (reorder buffer, commit in program order).
+//     sim/tb_robx_rvfi +IMEM=programs/build/robx_smoke.hex
 //
-// ROBX executes OUT OF ORDER but COMMITS strictly in program order, one
-// instruction per cycle. Its RVFI port is a SINGLE channel driven from the ROB
-// head at commit, so the retired stream it exposes is monotonic and gap-free.
-// This TB asserts the standard riscv-formal invariants on that port over a real
-// RV32IM program (hundreds of retirements):
-//   (a) rvfi_order increments by EXACTLY 1 on each rvfi_valid.
+// ROBX executes out of order and commits in program order, up to two instructions per
+// cycle. Its RVFI port has two channels, 0 older than 1. The bench checks these rules of
+// the trace, over both channels, while a real RV32IM program runs (more than 100
+// retirements):
+//   (a) rvfi_order increments by EXACTLY 1 from one retirement to the next.
 //   (b) rvfi_rd_addr==0  =>  rvfi_rd_wdata==0            (x0 never written).
 //   (c) PC continuity: rvfi_pc_wdata[n] == rvfi_pc_rdata[n+1]  (except a trap).
 //   (d) rvfi_insn matches the instruction actually at rvfi_pc_rdata (in imem).
-//   (e) STORE: rvfi_mem_wmask/addr/wdata reflect the committed write.
+//   (e) STORE: the write mask is not zero, and address and byte enables of the memory
+//       writes are those of the retired stores, in the same order.
 //   (f) rvfi_insn is fully defined (no X).
 //
 // A NEGATIVE-CONTROL mode (+NEG=1) deliberately corrupts the expected PC-
-// continuity value so the checker MUST fail — proving the checks are load
-// -bearing.  PASS only if tohost==1 (program self-check) AND errors==0 AND we
-// actually checked hundreds of retirements.
+// continuity value: the checker must then fail.  PASS only if tohost==1 (program self-check) AND errors==0 AND we
+// checked more than 100 retirements.
 // ============================================================================
 `timescale 1ns/1ps
 
@@ -47,7 +46,7 @@ module tb_robx_rvfi;
   logic        prev_trap = 1'b0;
 
   // Instruction word that SHOULD live at rvfi_pc_rdata (word-aligned imem read).
-  // robx_core is RV32I (no C in these programs): every insn is a full word at
+  // The program has no 16-bit instructions: every insn is a full word at
   // a 4-byte-aligned PC, so imem[pc>>2] is the exact instruction.
   function automatic logic [31:0] imem_at(input logic [31:0] pc);
     imem_at = dut.imem[pc[14:2]];

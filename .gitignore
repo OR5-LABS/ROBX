@@ -55,3 +55,6 @@ sw/firmware.mem
 /build/
 
 compliance/
+
+# Output of test and benchmark runs
+results/

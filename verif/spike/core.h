@@ -4,7 +4,7 @@
 #ifndef CORE_IRQ
 #define CORE_IRQ 1
 #endif
-// ZCB=0: the core and the reference have no Zcb; its 16-bit codes are generated and must trap.
+// ZCB=0: the 16-bit codes of Zcb are generated and must trap, as in the reference.
 // ZCB=1: the reference has Zcb (for experiments).  ZCB=2: the codes are not generated.
 #ifndef ZCB
 #define ZCB 0

@@ -25,7 +25,7 @@
 //   hist belongs to the block on the outputs, histp to the block before it, xh to the
 //   transfers that have executed; a correction from the core copies xh.
 //   Training computes index and tag again from xh, so nothing travels with the instruction.
-// TAGE_N = 0 removes all of it: the predictor of release c8d6af0, cycle for cycle.
+// TAGE_N = 0 removes all of it: the predictor of the release before (RTL eb6051c), cycle for cycle.
 // ============================================================================
 `include "robx_pkg.sv"
 
@@ -347,7 +347,7 @@ module robx_fetch
   // ==========================================================================
   // F2 : cut out up to two instructions
   // ==========================================================================
-  // 16-bit codes of Zcb are not part of this core: they trap like every other code that
+  // 16-bit codes of Zcb trap like every other code that
   // does not exist. An illegal 16-bit code goes on unexpanded, so that mtval shows it.
   function automatic logic zcb(input logic [15:0] r);
     zcb = (r[1:0] == 2'b00 && r[15:13] == 3'b100) || (r[1:0] == 2'b01 && r[15:10] == 6'b100111);

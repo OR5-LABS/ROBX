@@ -1,15 +1,12 @@
-# robx_bench.S — branch-heavy directed benchmark for measuring the branch
-# predictor's effect on the ROBX OoO core.
+# robx_bench.S — loop of multiplies, divides and branches; build_perf.sh prints its cycles.
 #
-# Structure: a doubly-nested loop with several *highly biased* conditional
-# branches whose operands are produced by a preceding MUL/DIV (long latency),
-# so each control-flow instruction STALLS in the front-end until its producer
-# commits — exactly the case a predictor removes by letting younger ops flow.
+# Structure: two nested loops with several strongly biased conditional branches whose operands
+# come from a mul or a div just before them.
 #
 # The inner loop body:
-#   * a mul feeding a branch condition (branch operand is busy -> stall today)
-#   * a run of independent ALU ops (fill the OoO window)
-#   * a very biased backward branch (taken ~N-1 of N times) -> loop
+#   * a mul and a div, each feeding a branch condition
+#   * a run of independent ALU instructions
+#   * a backward branch that is taken 39 of 40 times
 # The outer loop repeats the whole thing.
 #
 # Ends with a store of 1 to tohost (PASS) so the same TB terminates on it.
@@ -31,9 +28,9 @@ inner:
     li   a1, 1000
     li   a2, 7
     mul  a3, a1, a2       # a3 = 7000 (multi-cycle; marks a3 busy)
-    # branch whose operand (a3) is BUSY -> front-end stalls until mul commits
+    # branch whose operand (a3) is still being computed: fetch goes on as predicted
     li   a4, 7000
-    bne  a3, a4, skip1    # never taken (a3 == 7000), but operand busy => stall
+    bne  a3, a4, skip1    # never taken (a3 == 7000), operand comes from the mul
     addi a0, a0, 1
 skip1:
     # ---- a divide feeding another branch ----
@@ -41,7 +38,7 @@ skip1:
     li   a6, 4
     div  a7, a5, a6       # a7 = 225 (SLOW; marks a7 busy)
     li   t2, 225
-    beq  a7, t2, cont1    # taken (a7==225), operand busy => stall
+    beq  a7, t2, cont1    # taken (a7==225), operand comes from the div
     addi a0, a0, 100      # skipped
 cont1:
     # ---- independent ALU stream (fills OoO window regardless) ----
