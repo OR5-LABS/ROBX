@@ -11,6 +11,14 @@ Certification tests (riscv-arch-test ff048d2, Sail RISC-V model 0.17.1, GCC 15.2
 riscv-tests (d11abcf): OPENTEST(riscv_tests)
 
 Debug halts (sw/directed/halt_stress.S, tb/tb_robx_halt.sv): OPENTEST(halts)
+  This test does not exercise the corrections by the tagged tables: identical results with TAGE_N=0, and 40 of 40 patterns
+  pass with a planted error in the address at which the core goes on after a halt during a correction.
+Debug halts during corrections (run_halt_predict.sh 100), against a core that is never halted and has no tables
+  memories that answer at once: 100 of 100 patterns, 2,311,700 instructions, 137,992 halts, 197,676 corrections,
+      15,812 halts requested during a correction, 0 differences
+  random answer times: 100 of 100 patterns, 2,311,701 instructions, 167,194 halts, 255,893 corrections,
+      18,240 halts requested during a correction, 0 differences
+  the planted error above: found in 20 of 20 patterns
 
 Regression (run_tests.sh): 7 of 7 scripts with Verilator 5.036 and GCC 14.2.0; 7 of 7 scripts with Verilator 5.020 and GCC 13.2.0
 
@@ -33,8 +41,14 @@ Corrections by the tagged tables in these runs, normal / small tables
   a return undone in the return stack: 36 / 164
   in the same cycle as a correction by the core, which goes first: 7,807 / 1,794
   in the cycle in which fetch starts an instruction again, which goes first: 614 / 727
-Not reached: a list of targets that becomes full through a correction. It was counted in 4,000,025 instructions of an
-earlier run with TAGE_BIM=1 and did not occur.
+A list of targets that becomes full through a correction did not occur in 4,000,025 random instructions of an earlier run
+that counted it (TAGE_BIM=1). build_target_list.sh reaches it: 6 programs, 791,248 instructions, 47 to 66 times in each,
+0 differences from a core without tables.
+
+Independent review, runs of its own, 0 differences in all
+  against Spike with other seeds, also with small tables, tables that answer at random, 1 and 2 tables, and TAGE_BIM=1:
+      6,180,184 instructions
+  TAGE_N=0 identical to the release before: 720,022 instructions, memories that answer at once and at random
 
 Planted bugs, 78 of the release before: OPENTEST(planted_78)
 Planted bugs in the correction by the tagged tables: 20, one at a time; random programs, seeds 1..80 with 3,000 instructions, then

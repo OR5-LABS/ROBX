@@ -73,7 +73,7 @@ Board logs and the steps to reproduce the scores: [fpga/arty_bench/](fpga/arty_b
 | `TAGE_N` | 3 | Tagged tables, 0 to 3. With 0 the core is the release before, cycle for cycle |
 | `TAGE_BITS` | 7 | Index bits of each of the two banks of a table: 2 × 128 entries |
 | `TAGE_H1`, `TAGE_H2`, `TAGE_H3` | 6, 14, 35 | History lengths in taken jumps |
-| `TAGE_BIM` | 0 | 1: the 2-bit counters are read without history. Better in CoreMark, worse in Embench and Dhrystone |
+| `TAGE_BIM` | 0 | 1: the 2-bit counters are read without history. Slower than the default in CoreMark and Dhrystone on the board and in Embench in simulation |
 
 How it works, what was tried and where it is weak: [docs/design-notes.md](docs/design-notes.md#branch-prediction). All
 parameters of the core: [docs/design-notes.md](docs/design-notes.md#parameters).
@@ -102,6 +102,7 @@ Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg
 | Random programs compared with Spike, interrupts and random memory times included | OPENTEST(spike_total) instructions, OPENTEST(spike_differences) differences |
 | Upstream `riscv-tests` | OPENTEST(riscv_tests); two of the 78 test triggers and memory protection, which this core does not have |
 | Debug halts at random moments | OPENTEST(halts) |
+| Debug halts while the predictor tables correct the fetch | 305,186 halts, 453,569 corrections, 0 differences |
 | Planted bugs | 98, one at a time: OPENTEST(planted_found) found, OPENTEST(planted_harmless) cannot give a wrong result |
 | Regression suite | 7 / 7 scripts |
 
@@ -125,6 +126,8 @@ Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg
 ./build_rob.sh    # reorder buffer: out-of-order completion, in-order commit, recovery, precise trap
 ./build_perf.sh   # cycle counts of a multiply and divide loop
 ./build_predict.sh # tagged predictor tables: every kind of correction, right results
+./build_target_list.sh   # a correction fills the list of predicted targets
+./run_halt_predict.sh    # debug halts during corrections
 ./build_rvfi.sh   # RVFI trace check + negative control
 ./run_debug.sh    # debug halt, register access, resume + negative control
 ./run_directed.sh # directed tests, one program per defect found

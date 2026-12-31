@@ -13,7 +13,8 @@ The release before is RTL commit `eb6051c`; it had no tagged predictor tables. E
 | The same with `mtime` advancing every clock | OPENTEST(archtest_mtime1), see section 3 |
 | Random programs compared with Spike | OPENTEST(spike_total) instructions, OPENTEST(spike_differences) differences |
 | Reorder buffer instructions compared with a separate reference | OPENTEST(robn) |
-| Debug halts at random moments | OPENTEST(halts) |
+| Debug halts at random moments, `halt_stress` | OPENTEST(halts); it does not exercise the corrections by the predictor tables, see section 2 |
+| Debug halts while the predictor tables correct the fetch | 200 of 200 patterns: 305,186 halts, 453,569 corrections, 0 differences |
 | Upstream `riscv-tests` (`d11abcf`) | OPENTEST(riscv_tests); two of the 78 test features this core does not have |
 | Repository regression (`run_tests.sh`) | 7 / 7 scripts, also with Verilator 5.020 and GCC 13.2 |
 | Planted bugs | 98: OPENTEST(planted_found) found by the random programs, OPENTEST(planted_harmless) cannot give a wrong result |
@@ -30,8 +31,10 @@ The release before is RTL commit `eb6051c`; it had no tagged predictor tables. E
 | `build_rob.sh` | From outside the core: instructions finish out of order, retire in order, are thrown away behind a wrong prediction, and nothing behind a trap happens | 1 | 0 |
 | `build_perf.sh` | A loop of multiplies, divides and branches ends with the right result; prints the cycle count | 1 | 0 |
 | `build_predict.sh` | The tagged predictor tables correct the fetch: right results, and every kind of correction occurs | 1 | 0 |
+| `build_target_list.sh` | A correction by the tables fills the list of predicted targets: the same instructions and results as a core without tables | 2 | 0 |
 | `build_rvfi.sh` | Consistency of the retirement trace of both channels, and a negative control | 2 | 0 |
 | `run_debug.sh` | Halt, register read and write, resume, with a check that must fail | 1 | 2 |
+| `run_halt_predict.sh` | Halts and resumes at random moments while the tables correct the fetch: the same instructions and results as a core that is never halted; memories that answer at once and at random | 2 | 0 |
 | `run_directed.sh` | One program for each defect found, interrupts, counters | 18 | 0 |
 
 **The test of the predictor tables.** `programs/robx_predict.S` runs branches with a pattern of 24 steps that the 2-bit counters
@@ -47,6 +50,21 @@ missing, or if the halfword buffer and the list of targets do not fit together i
 | A call undone in the return stack | 467 |
 | A return undone in the return stack | 800 |
 | In the same cycle as a correction by the core, which goes first | 360 |
+
+**Halts during corrections.** `halt_stress`, the older test (457,149 halts on the release before), does not exercise the
+corrections: it gives identical results with `TAGE_N=0`, and it misses a planted error in the address at which the core goes on after a
+halt during a correction. `run_halt_predict.sh` finds that error in 20 of 20 patterns. It runs two cores with the same program, one
+halted again and again, the other never halted and without tables, and compares every retired instruction. A third of the halts waits
+for a correction. The regression runs 4 patterns with each kind of memory; the full run had 100:
+
+| Memory | Patterns | Halts | Corrections | Halts requested during a correction | Instructions | Differences |
+| :--- | :---: | ---: | ---: | ---: | ---: | :---: |
+| answers at once | 100 / 100 | 137,992 | 197,676 | 15,812 | 2,311,700 | 0 |
+| random answer times | 100 / 100 | 167,194 | 255,893 | 18,240 | 2,311,701 | 0 |
+
+**Full list of targets.** The list holds four predicted targets. No random program was seen in which a correction adds the
+fourth. `build_target_list.sh` reaches this state: 47 to 66 times in each of six programs, 791,248 instructions together, 0 differences
+from a core without tables. The regression runs two of the programs.
 
 The directed programs in `sw/directed/`:
 
@@ -150,8 +168,8 @@ OPENTEST(planted_harmless) cannot give a wrong result:
 | `ov_stack_not_restored` | A correction by the tagged tables does not undo a call or return in the return stack. Only predicted return addresses come from it, and every one is checked when the jump executes, so this costs time only: 132,708 instead of 132,488 cycles in the test of the predictor tables, results correct |
 | `q_age_refill` | An age bit that is cleared twice. It is set only for an occupied place and cleared when that instruction leaves, so the second clearing never finds one. The bench checks in every cycle that the ages in each queue are a strict order. Same cycles as the unchanged RTL |
 | `q_wrong_lane` | An empty queue place loads data of the other instruction. Its valid bit stays 0, and it loads again before it is used. Same cycles as the unchanged RTL |
-| `q_younger_first` | The youngest ready instruction starts first. Every ready instruction has its operands, and branches, loads and stores keep their order by a separate rule, so this costs time only: CoreMark falls from 5.367 to 4.920 per MHz in simulation, results correct |
-| `sq_push_on_flush` | A store that executes in the cycle in which the wrong path is thrown away is written into the store queue. The new number of stores comes from the retired ones alone, so the entry is not counted, and its place is free. The bench checks in every cycle that the queue never holds fewer stores than have retired. The case occurred 2,255 times in 1,000,040 instructions; same cycles as the unchanged RTL |
+| `q_younger_first` | The youngest ready instruction starts first. Every ready instruction has its operands, and branches, loads and stores keep their order by a separate rule, so this costs time only: CoreMark falls from 5.367 to 4.920 per MHz in simulation, results correct (measured on the release before) |
+| `sq_push_on_flush` | A store that executes in the cycle in which the wrong path is thrown away is written into the store queue. The new number of stores comes from the retired ones alone, so the entry is not counted, and its place is free. The bench checks in every cycle that the queue never holds fewer stores than have retired. The case occurred 2,255 times in 1,000,040 instructions; same cycles as the unchanged RTL (measured on the release before) |
 
 **The 20 bugs in the correction by the tagged tables.** 19 can give a wrong result. The random programs find all of them,
 the regression test `build_predict.sh` alone finds 15.
@@ -218,10 +236,19 @@ The release before reached 5.570 CoreMark/MHz and 2.817 DMIPS/MHz at 105 MHz, th
 
 Logs: [fpga/arty_bench/results/](fpga/arty_bench/results/).
 
-**Short simulation and board.** Everything from here to the end of this section comes from simulation. Short simulations show more
-gain than the board: with `TAGE_BIM=1`, the first version of the tables, CoreMark per MHz rose by 7.0 % in a simulation of
-2 iterations (5.367 to 5.740) and by 4.7 % on the board (5.570 to 5.831, 7,700 iterations at 110 MHz). In 2 iterations the
-time in which the predictors learn weighs more; that is the likely reason, not a measured one.
+**Board and short simulation.** The same three versions on the board (the two with tables at 110 MHz, the release before at
+105 MHz) and in a simulation of 2 iterations of CoreMark and 600 runs of Dhrystone. In brackets: against the release before.
+
+| | CoreMark/MHz, board | CoreMark/MHz, short simulation | DMIPS/MHz, board | DMIPS/MHz, short simulation |
+| :--- | :---: | :---: | :---: | :---: |
+| Release before | 5.570 | 5.367 | 2.817 | 2.825 |
+| **Default (`TAGE_BIM=0`)** | **5.952 (+6.9 %)** | 5.672 (+5.7 %) | **2.817 (0.0 %)** | 2.825 (0.0 %) |
+| `TAGE_BIM=1` | 5.831 (+4.7 %) | 5.740 (+7.0 %) | 2.803 (-0.5 %) | 2.811 (-0.5 %) |
+
+The two differ in both directions: the default gains more on the board, `TAGE_BIM=1` less. On the board the default is the
+best in CoreMark, and in Dhrystone it equals the release before. The cause of the difference has not been examined.
+
+Everything from here to the end of this section comes from simulation. Wrong predictions in the same short runs:
 
 | CoreMark 2 iterations, Dhrystone 600 runs | CoreMark/MHz | Wrong branches | DMIPS/MHz | Wrong branches |
 | :--- | :---: | ---: | :---: | ---: |

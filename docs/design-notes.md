@@ -34,7 +34,8 @@ predictor; one group of them goes through the choice of the target to the addres
 only when the block before it has been predicted, so a lookup in the same cycle would come behind that path. The
 tables are therefore looked up from registers while the block is on the memory outputs, and the answer ends in a
 register. If it differs from step 1, the next cycle corrects the fetch. This costs one fetch cycle. In a cycle
-model one lost cycle costs 1.5 to 2 % CoreMark, two cost about 3.5 %.
+model of the core the first lost cycle costs the default 0.6 % CoreMark per MHz, a second one another 0.7 %; with `TAGE_BIM=1`, which
+corrects more often, 1.5 % and 1.7 %.
 
 **The correction** (signal `ovr` in `robx_fetch.sv`) does five things in one cycle, in which nothing enters or leaves the
 halfword buffer:
@@ -59,15 +60,27 @@ transfers, so nothing travels through the core with a branch. A branch takes two
 direct succession is not learned.
 
 A prediction is never trusted: execute compares direction and target of every jump. What must be exact is that the
-halfword buffer, the list of targets and the fetch address describe the same path. This is what the new tests aim at
-([tests.md](../tests.md)).
+halfword buffer, the list of targets and the fetch address describe the same path, and that a debug halt during a correction
+goes on at the right address. This is what the new tests aim at ([tests.md](../tests.md)).
 
 ### What was tried
 
-All numbers of this section come from **short simulations** (CoreMark 2 iterations, Dhrystone 600 runs) of the benchmark
-SoC. They overestimate the gain of a long run: for the variant without history in the 2-bit counters the short simulation
-shows +7.0 % CoreMark per MHz, the board +4.7 % (5.831 against 5.570 CoreMark/MHz). The board result of the default is in
-[tests.md](../tests.md#6-benchmarks-on-the-board).
+Three versions ran on the board (CoreMark for more than 10 seconds, the two with tables at 110 MHz, the release before at
+105 MHz) and in a **short simulation** of the benchmark SoC (CoreMark 2 iterations, Dhrystone 600 runs). In brackets: against the
+release before.
+
+| | CoreMark/MHz, board | CoreMark/MHz, short simulation | DMIPS/MHz, board | DMIPS/MHz, short simulation |
+| :--- | :---: | :---: | :---: | :---: |
+| Release before | 5.570 | 5.367 | 2.817 | 2.825 |
+| **Default (`TAGE_BIM=0`)** | **5.952 (+6.9 %)** | 5.672 (+5.7 %) | **2.817 (0.0 %)** | 2.825 (0.0 %) |
+| `TAGE_BIM=1` | 5.831 (+4.7 %) | 5.740 (+7.0 %) | 2.803 (-0.5 %) | 2.811 (-0.5 %) |
+
+The two measurements differ in both directions: the default gains more on the board than in the short simulation, `TAGE_BIM=1`
+gains less. On the board the default is the best of the three in CoreMark, and equal to the release before in Dhrystone. The cause
+of the difference has not been examined.
+
+The other variants were measured **only in the short simulation**. It puts `TAGE_BIM=1` in front of the
+default, the board does the opposite, so small differences in this table do not say which variant is better in a long run:
 
 | Variant | CoreMark/MHz | Wrong branches | Corrections | DMIPS/MHz |
 |---|---:|---:|---:|---:|
@@ -80,11 +93,11 @@ shows +7.0 % CoreMark per MHz, the board +4.7 % (5.831 against 5.570 CoreMark/MH
 | the same, 3 tables of 512 entries | 5.772 | 8,031 | 8,662 | 2.811 |
 | the same, 3 tables, 4/12/35 | 5.713 | 8,643 | 8,753 | 2.811 |
 
-- **Why the default is not the best one in CoreMark.** In Embench (19 programs, simulation) the default is 1.6 % (RV32IM)
+- **Why `TAGE_BIM=0` is the default.** It is ahead on the board in CoreMark and in Dhrystone. In Embench (19 programs, simulation) the default is 1.6 % (RV32IM)
   and 2.0 % (RV32IMAC) faster than the release before, `TAGE_BIM=1` only 0.5 % and 1.0 %, with two programs about 5 %
   slower. A likely reason: counters with history predict short loops with a fixed count well; without it the tables have to
   correct them, and each correction costs a cycle.
-- 512 entries bring 0.6 % CoreMark for twice the memory.
+- 512 entries bring 0.6 % CoreMark in the short simulation (with `TAGE_BIM=1`) for twice the memory.
 - Four tables were tried only in the cycle model: 0.8 % CoreMark more than three.
 
 ### Weak spots
