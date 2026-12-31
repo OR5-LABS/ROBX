@@ -20,7 +20,7 @@ Debug halts during corrections (run_halt_predict.sh 100), against a core that is
       18,240 halts requested during a correction, 0 differences
   the planted error above: found in 20 of 20 patterns
 
-Regression (run_tests.sh): 7 of 7 scripts with Verilator 5.036 and GCC 14.2.0; 7 of 7 scripts with Verilator 5.020 and GCC 13.2.0
+Regression (run_tests.sh): 9 of 9 scripts with Verilator 5.036 and GCC 14.2.0; 9 of 9 scripts with Verilator 5.020 and GCC 13.2.0
 
 TAGE_N=0 against RTL eb6051c on the benchmark SoC, the same number of cycles for the whole run:
   CoreMark, 2 iterations: 447,946 and 447,946; Dhrystone, 600 runs: 206,555 and 206,555

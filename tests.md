@@ -16,7 +16,7 @@ The release before is RTL commit `eb6051c`; it had no tagged predictor tables. E
 | Debug halts at random moments, `halt_stress` | OPENTEST(halts); it does not exercise the corrections by the predictor tables, see section 2 |
 | Debug halts while the predictor tables correct the fetch | 200 of 200 patterns: 305,186 halts, 453,569 corrections, 0 differences |
 | Upstream `riscv-tests` (`d11abcf`) | OPENTEST(riscv_tests); two of the 78 test features this core does not have |
-| Repository regression (`run_tests.sh`) | 7 / 7 scripts, also with Verilator 5.020 and GCC 13.2 |
+| Repository regression (`run_tests.sh`) | 9 / 9 scripts, also with Verilator 5.020 and GCC 13.2 |
 | Planted bugs | 98: OPENTEST(planted_found) found by the random programs, OPENTEST(planted_harmless) cannot give a wrong result |
 | CoreMark and Dhrystone on the Arty A7-100T | OPENBOARD(validated), OPENBOARD(coremark_mhz) CoreMark/MHz and OPENBOARD(dhrystone_mhz) DMIPS/MHz at OPENBOARD(clock) MHz |
 

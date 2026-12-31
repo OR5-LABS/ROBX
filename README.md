@@ -104,7 +104,7 @@ Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg
 | Debug halts at random moments | OPENTEST(halts) |
 | Debug halts while the predictor tables correct the fetch | 305,186 halts, 453,569 corrections, 0 differences |
 | Planted bugs | 98, one at a time: OPENTEST(planted_found) found, OPENTEST(planted_harmless) cannot give a wrong result |
-| Regression suite | 7 / 7 scripts |
+| Regression suite | 9 / 9 scripts |
 
 ---
 
