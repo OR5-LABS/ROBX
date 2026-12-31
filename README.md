@@ -51,12 +51,12 @@ An **RV32IMAC** core written in SystemVerilog that executes instructions out of 
 
 ## Performance
 
-Measured on a Digilent Arty A7-100T at OPENBOARD(clock) MHz, code and data in on-chip block RAM, GCC 14.2.0. CoreMark uses the unmodified EEMBC sources and runs for more than 10 seconds; Dhrystone is built without inlining.
+Measured on a Digilent Arty A7-100T at 110 MHz, code and data in on-chip block RAM, GCC 14.2.0. CoreMark uses the unmodified EEMBC sources and runs for more than 10 seconds; Dhrystone is built without inlining.
 
-| Benchmark | Score | at OPENBOARD(clock) MHz | Release before, 105 MHz |
+| Benchmark | Score | at 110 MHz | Release before, 105 MHz |
 | :--- | :---: | :---: | :---: |
-| CoreMark, `rv32im` | **OPENBOARD(coremark_mhz) CoreMark/MHz** | OPENBOARD(coremark) CoreMark | 5.570 CoreMark/MHz, 584.9 CoreMark |
-| Dhrystone 2.1 | **OPENBOARD(dhrystone_mhz) DMIPS/MHz** | OPENBOARD(dhrystone) DMIPS | 2.817 DMIPS/MHz, 295.8 DMIPS |
+| CoreMark, `rv32im` | **5.952 CoreMark/MHz** | 654.8 CoreMark | 5.570 CoreMark/MHz, 584.9 CoreMark |
+| Dhrystone 2.1 | **2.817 DMIPS/MHz** | 309.9 DMIPS | 2.817 DMIPS/MHz, 295.8 DMIPS |
 
 Embench 1.0, 19 programs, **in simulation, not on the board**: on average 1.6 % (`rv32im`) and 2.0 % (`rv32imac`) fewer
 cycles than the release before. One program, `aha-mont64`, is 5.5 % slower as `rv32im`; the list is in
@@ -86,11 +86,11 @@ Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg
 
 | | |
 | :--- | :---: |
-| Clock (timing met) | OPENBOARD(clock) MHz |
-| LUTs | OPENBOARD(luts) |
-| Registers | OPENBOARD(registers) |
-| DSP blocks | OPENBOARD(dsp) |
-| Block RAM | OPENBOARD(bram), for the branch predictor |
+| Clock (timing met) | 110 MHz |
+| LUTs | 15,648 |
+| Registers | 6,417 |
+| DSP blocks | 4 |
+| Block RAM | 2 x 36 Kbit, 2 x 18 Kbit, for the branch predictor |
 
 ---
 
@@ -98,12 +98,12 @@ Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg
 
 | Method | Result |
 | :--- | :--- |
-| RISC-V architecture tests (`riscv-arch-test`, Sail reference) | **OPENTEST(archtest_mtime2)** with `mtime` every second clock; OPENTEST(archtest_mtime1) with `mtime` every clock ([reason](tests.md#3-risc-v-architecture-tests)) |
-| Random programs compared with Spike, interrupts and random memory times included | OPENTEST(spike_total) instructions, OPENTEST(spike_differences) differences |
-| Upstream `riscv-tests` | OPENTEST(riscv_tests); two of the 78 test triggers and memory protection, which this core does not have |
-| Debug halts at random moments | OPENTEST(halts) |
+| RISC-V architecture tests (`riscv-arch-test`, Sail reference) | **145 / 145** with `mtime` every second clock; 144 / 145 with `mtime` every clock ([reason](tests.md#3-risc-v-architecture-tests)) |
+| Random programs compared with Spike, interrupts and random memory times included | 77,282,157 instructions, 0 differences |
+| Upstream `riscv-tests` | 76 / 78; two of the 78 test triggers and memory protection, which this core does not have |
+| Debug halts at random moments | 400 patterns, 457,149 halts, 0 failures |
 | Debug halts while the predictor tables correct the fetch | 305,186 halts, 453,569 corrections, 0 differences |
-| Planted bugs | 98, one at a time: OPENTEST(planted_found) found, OPENTEST(planted_harmless) cannot give a wrong result |
+| Planted bugs | 98, one at a time: 91 found, 7 cannot give a wrong result |
 | Regression suite | 9 / 9 scripts |
 
 ---

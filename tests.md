@@ -9,16 +9,16 @@ The release before is RTL commit `eb6051c`; it had no tagged predictor tables. E
 
 | Method | Result |
 | :--- | :--- |
-| RISC-V architecture tests (`riscv-arch-test` `ff048d2`, Sail 0.17.1 reference), `mtime` advances every second clock | **OPENTEST(archtest_mtime2)** |
-| The same with `mtime` advancing every clock | OPENTEST(archtest_mtime1), see section 3 |
-| Random programs compared with Spike | OPENTEST(spike_total) instructions, OPENTEST(spike_differences) differences |
-| Reorder buffer instructions compared with a separate reference | OPENTEST(robn) |
-| Debug halts at random moments, `halt_stress` | OPENTEST(halts); it does not exercise the corrections by the predictor tables, see section 2 |
+| RISC-V architecture tests (`riscv-arch-test` `ff048d2`, Sail 0.17.1 reference), `mtime` advances every second clock | **145 / 145** |
+| The same with `mtime` advancing every clock | 144 / 145, see section 3 |
+| Random programs compared with Spike | 77,282,157 instructions, 0 differences |
+| Reorder buffer instructions compared with a separate reference | 1,371,584 of them in 9,600,217 instructions, 0 differences |
+| Debug halts at random moments, `halt_stress` | 400 patterns, 457,149 halts, 0 failures; it does not exercise the corrections by the predictor tables, see section 2 |
 | Debug halts while the predictor tables correct the fetch | 200 of 200 patterns: 305,186 halts, 453,569 corrections, 0 differences |
-| Upstream `riscv-tests` (`d11abcf`) | OPENTEST(riscv_tests); two of the 78 test features this core does not have |
+| Upstream `riscv-tests` (`d11abcf`) | 76 / 78; two of the 78 test features this core does not have |
 | Repository regression (`run_tests.sh`) | 9 / 9 scripts, also with Verilator 5.020 and GCC 13.2 |
-| Planted bugs | 98: OPENTEST(planted_found) found by the random programs, OPENTEST(planted_harmless) cannot give a wrong result |
-| CoreMark and Dhrystone on the Arty A7-100T | OPENBOARD(validated), OPENBOARD(coremark_mhz) CoreMark/MHz and OPENBOARD(dhrystone_mhz) DMIPS/MHz at OPENBOARD(clock) MHz |
+| Planted bugs | 98: 91 found by the random programs, 7 cannot give a wrong result |
+| CoreMark and Dhrystone on the Arty A7-100T | validated, 5.952 CoreMark/MHz and 2.817 DMIPS/MHz at 110 MHz |
 
 ## 2. Repository regression
 
@@ -92,23 +92,23 @@ Every test compares its results with values computed by the Sail RISC-V model.
 
 | Group | Passed |
 | :--- | :---: |
-| I | OPENTEST(act_I) / 39 |
-| M, Zmmul | OPENTEST(act_M) / 12 |
-| Zaamo, Zalrsc | OPENTEST(act_A) / 11 |
-| Zca | OPENTEST(act_Zca) / 26 |
-| Zicsr, Zicntr, Zifencei | OPENTEST(act_Zicsr) / 9 |
-| Exceptions | OPENTEST(act_Exc) / 7 |
-| Machine-mode CSRs and trap return (Sm) | OPENTEST(act_Sm) / 29 |
-| Interrupts | OPENTEST(act_Irq) / 12 |
-| **Total** | OPENTEST(act_all) / 145 |
+| I | 39 / 39 |
+| M, Zmmul | 12 / 12 |
+| Zaamo, Zalrsc | 11 / 11 |
+| Zca | 26 / 26 |
+| Zicsr, Zicntr, Zifencei | 9 / 9 |
+| Exceptions | 7 / 7 |
+| Machine-mode CSRs and trap return (Sm) | 29 / 29 |
+| Interrupts | 12 / 12 |
+| **Total** | 145 / 145 |
 
 These numbers hold with `mtime` advancing every second clock of the core. With `mtime` advancing every
-clock, OPENTEST(archtest_mtime1) pass. `Sm_Zicntr_mtime` failed in the release before, for a reason that has not changed: it writes `mtime` and expects `time` to read less than
+clock, 144 / 145 pass. `Sm_Zicntr_mtime` failed in the release before, for a reason that has not changed: it writes `mtime` and expects `time` to read less than
 100 ticks more. The core has no `time` register; the trap handler of the test reads `mtime` instead, and
 that takes about 130 clocks, because CSR instructions run alone. The rate of `mtime` belongs to the
 platform, not to the core.
 
-The same programs built for a core without interrupts (`IRQ_EN = 0`): OPENTEST(archtest_noirq).
+The same programs built for a core without interrupts (`IRQ_EN = 0`): 145 / 145 with `mtime` every second clock, 144 / 145 every clock.
 
 Setup: [verif/](verif/). Full result: [verif/results/verification_27decbe.txt](verif/results/verification_27decbe.txt); the release before: [verif/results/verification_eb6051c.txt](verif/results/verification_eb6051c.txt).
 
@@ -123,7 +123,7 @@ values that are used directly after they are produced.
 
 | Run | Data memory | Instructions | Differences |
 | :--- | :--- | ---: | :---: |
-| OPENTEST(spike_campaign_seeds) | both, half each | OPENTEST(spike_campaign) | OPENTEST(spike_differences) |
+| 21000000, 21500000 (900 each), 31000000..31004199, 31500000..31504199 (6,000 instructions each), 37500000, 38000000, 38600000, 39100000 (240 each, 10,000 instructions, many reorder buffer instructions) | both, half each | 70,802,062 | 0 |
 | Seeds 20000000 to 20000209 and 20500000 to 20500209, 12,000 instructions each | both, half each | 5,040,074 | 0 |
 | Seeds 21000000 to 21000059 and 21500000 to 21500059, tagged tables with 2 x 4 entries and a target buffer of 16 entries with 2-bit tags, so that entries of different branches collide | both, half each | 1,440,021 | 0 |
 
@@ -154,12 +154,12 @@ specification allows both. The bench requires the failure and counts these cases
 
 **Reorder buffer instructions.** Spike does not have them. A reference written from the definitions in
 [docs/design-notes.md](docs/design-notes.md) keeps its own list of the instructions in flight and computes every
-result: OPENTEST(robn). The programs mix them with divides, multiplies, loads and wrong predictions, so the values change from cycle to cycle.
+result: 1,371,584 of them in 9,600,217 instructions, 0 differences. The programs mix them with divides, multiplies, loads and wrong predictions, so the values change from cycle to cycle.
 
 **Planted bugs.** 98 errors were put into copies of the RTL, one at a time: renaming, the three queues, the shared
 result register, recovery, the reorder buffer, the store queue, loads, devices, CSRs and traps, the reorder buffer
-instructions, fetch, and the correction by the tagged tables. The random programs found OPENTEST(planted_found). The other
-OPENTEST(planted_harmless) cannot give a wrong result:
+instructions, fetch, and the correction by the tagged tables. The random programs found 91. The other
+7 cannot give a wrong result:
 
 | Planted | Why no result can be wrong |
 | :--- | :--- |
@@ -209,7 +209,7 @@ passes. The list is in the results file of the release before.
 
 ## 5. Upstream riscv-tests
 
-OPENTEST(riscv_tests) pass (`rv32ui`, `rv32um`, `rv32ua`, `rv32uc`, `rv32mi`).
+76 / 78 pass (`rv32ui`, `rv32um`, `rv32ua`, `rv32uc`, `rv32mi`).
 
 | Test | Reason |
 | :--- | :--- |
@@ -218,13 +218,13 @@ OPENTEST(riscv_tests) pass (`rv32ui`, `rv32um`, `rv32ua`, `rv32uc`, `rv32mi`).
 
 ## 6. Benchmarks on the board
 
-Digilent Arty A7-100T at OPENBOARD(clock) MHz, code and data in on-chip block RAM, xPack GCC 14.2.0, `-march=rv32im_zicsr`.
+Digilent Arty A7-100T at 110 MHz, code and data in on-chip block RAM, xPack GCC 14.2.0, `-march=rv32im_zicsr`.
 CoreMark uses the unmodified EEMBC sources. Dhrystone 2.1 is built without inlining.
 
 | Benchmark | Run | Cycles | Time from cycles | Time measured by the PC | Score |
 | :--- | :--- | ---: | ---: | ---: | :--- |
-| CoreMark 1.0 | OPENBOARD(coremark_iterations) iterations, CRCs correct | OPENBOARD(coremark_cycles) | OPENBOARD(coremark_time) | OPENBOARD(coremark_time_pc) | **OPENBOARD(coremark_mhz) CoreMark/MHz** (OPENBOARD(coremark) CoreMark) |
-| Dhrystone 2.1 | OPENBOARD(dhrystone_runs) runs | OPENBOARD(dhrystone_cycles) | OPENBOARD(dhrystone_time) | OPENBOARD(dhrystone_time_pc) | **OPENBOARD(dhrystone_mhz) DMIPS/MHz** (OPENBOARD(dhrystone) DMIPS) |
+| CoreMark 1.0 | 7,700 iterations, CRCs correct | 1,293,502,235 | 11.76 s | 11.76 s | **5.952 CoreMark/MHz** (654.8 CoreMark) |
+| Dhrystone 2.1 | 2,200,000 runs | 444,400,261 | 4.04 s | 4.05 s | **2.817 DMIPS/MHz** (309.9 DMIPS) |
 
 The time measured by the PC is the interval between the UART lines printed at the start and at the
 end of the run.
@@ -303,14 +303,14 @@ runs: CoreMark 2 iterations, Dhrystone 600 runs; `VARGS=-GDLAT=<n> fpga/arty_ben
 ## 7. FPGA implementation
 
 AMD Vivado 2023.2, `xc7a100tcsg324-1`, after place and route, timing met: worst setup slack
-OPENBOARD(wns) ns, worst hold slack OPENBOARD(whs) ns at OPENBOARD(clock) MHz. The published bitstream was made with `build.tcl`. Core only:
++0.251 ns, worst hold slack +0.035 ns at 110 MHz. The published bitstream was made with `build.tcl`. Core only:
 
 | Resource | Used |
 | :--- | ---: |
-| LUTs | OPENBOARD(luts) (OPENBOARD(luts_logic) logic, OPENBOARD(luts_memory) memory) |
-| Registers | OPENBOARD(registers) |
-| DSP blocks | OPENBOARD(dsp) |
-| Block RAM | OPENBOARD(bram) |
+| LUTs | 15,648 (14,720 logic, 928 memory) |
+| Registers | 6,417 |
+| DSP blocks | 4 |
+| Block RAM | 2 x 36 Kbit, 2 x 18 Kbit |
 
 The release before: 13,712 LUTs, 6,069 registers, 4 DSP blocks, 2 x 36 Kbit and 2 x 18 Kbit of block RAM at 105 MHz.
 
@@ -318,8 +318,8 @@ The release before: 13,712 LUTs, 6,069 registers, 4 DSP blocks, 2 x 36 Kbit and 
 
 ```bash
 ./run_tests.sh                                  # section 2, needs Verilator and a RISC-V GCC
-fpga/arty_bench/bench.sh -f OPENBOARD(clock)   # CoreMark on the board
-fpga/arty_bench/bench.sh -b dhrystone -f OPENBOARD(clock)   # Dhrystone on the board
+fpga/arty_bench/bench.sh -f 110   # CoreMark on the board
+fpga/arty_bench/bench.sh -b dhrystone -f 110   # Dhrystone on the board
 ```
 
 The architecture tests and the comparison with Spike are described in [verif/README.md](verif/README.md).

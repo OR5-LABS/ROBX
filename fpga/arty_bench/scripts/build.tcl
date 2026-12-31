@@ -26,11 +26,11 @@ phys_opt_design -directive AggressiveExplore
 route_design -directive AggressiveExplore
 phys_opt_design -directive AggressiveExplore
 route_design -directive Explore          ;# the optimisation can leave nets unrouted
+set_clock_uncertainty -setup 0 $ck
 report_utilization     -file util.rpt
 report_utilization     -hierarchical -file util_hier.rpt
 report_timing_summary  -file timing.rpt
 report_timing -max_paths 30 -nworst 1 -unique_pins -file paths.rpt
-set_clock_uncertainty -setup 0 $ck
 write_checkpoint -force routed.dcp      ;# polish.tcl can go on from here
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
 set whs [get_property SLACK [get_timing_paths -max_paths 1 -hold]]

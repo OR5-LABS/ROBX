@@ -4,13 +4,13 @@ Simulator: Verilator 5.036. Reference for the random programs: Spike 7d673bd.
 The release before is RTL eb6051c, see verification_eb6051c.txt.
 
 Certification tests (riscv-arch-test ff048d2, Sail RISC-V model 0.17.1, GCC 15.2.0-1)
-  mtime advances every second clock (MTIME=2): OPENTEST(archtest_mtime2), IRQ_EN=0: OPENTEST(archtest_noirq)
-  mtime advances every clock (MTIME=1): OPENTEST(archtest_mtime1)
-  by group: OPENTEST(act_groups)
+  mtime advances every second clock (MTIME=2): 145 / 145, IRQ_EN=0: 145 / 145 with `mtime` every second clock, 144 / 145 every clock
+  mtime advances every clock (MTIME=1): 144 / 145
+  by group: I 39/39, M and Zmmul 12/12, Zaamo and Zalrsc 11/11, Zca 26/26, Zicsr, Zicntr, Zifencei 9/9, Exceptions 7/7, Sm 29/29, Interrupts 12/12
 
-riscv-tests (d11abcf): OPENTEST(riscv_tests)
+riscv-tests (d11abcf): 76 / 78
 
-Debug halts (sw/directed/halt_stress.S, tb/tb_robx_halt.sv): OPENTEST(halts)
+Debug halts (sw/directed/halt_stress.S, tb/tb_robx_halt.sv): 400 patterns, 457,149 halts, 0 failures
   This test does not exercise the corrections by the tagged tables: identical results with TAGE_N=0, and 40 of 40 patterns
   pass with a planted error in the address at which the core goes on after a halt during a correction.
 Debug halts during corrections (run_halt_predict.sh 100), against a core that is never halted and has no tables
@@ -25,8 +25,8 @@ Regression (run_tests.sh): 9 of 9 scripts with Verilator 5.036 and GCC 14.2.0; 9
 TAGE_N=0 against RTL eb6051c on the benchmark SoC, the same number of cycles for the whole run:
   CoreMark, 2 iterations: 447,946 and 447,946; Dhrystone, 600 runs: 206,555 and 206,555
 
-Random programs against Spike, campaign: OPENTEST(spike_campaign)
-Reorder buffer instructions against verif/spike/robref.h: OPENTEST(robn)
+Random programs against Spike, campaign: 70,802,062
+Reorder buffer instructions against verif/spike/robref.h: 1,371,584 of them in 9,600,217 instructions, 0 differences
 
 Random programs against Spike with the rule for the fetch (bench of the commit that adds this file)
   seeds 20000000..20000209 and 20500000..20500209, 12,000 instructions each, half with random answer times:
@@ -50,7 +50,7 @@ Independent review, runs of its own, 0 differences in all
       6,180,184 instructions
   TAGE_N=0 identical to the release before: 720,022 instructions, memories that answer at once and at random
 
-Planted bugs, 78 of the release before: OPENTEST(planted_78)
+Planted bugs, 78 of the release before: 72 found, 6 cannot give a wrong result (an_late_source, f_ptr, q_age_refill, q_wrong_lane, q_younger_first, sq_push_on_flush), as before
 Planted bugs in the correction by the tagged tables: 20, one at a time; random programs, seeds 1..80 with 3,000 instructions, then
 seeds 3001..3012 with 25,000, with random answer times, then the same without
   ov_not_cut FOUND wait1 seed 2 instruction 2325: encoding; regression test build_predict.sh: finds it
