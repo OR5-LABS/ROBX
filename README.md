@@ -26,7 +26,7 @@ An **RV32IMAC** core written in SystemVerilog that executes instructions out of 
 | **Out-of-order engine** | Register renaming, 16-entry reorder buffer, three queues of four instructions |
 | **Execution units** | 2 ALUs, 1 branch unit, 1 pipelined multiplier, 1 divider, 1 load/store unit |
 | **Memory accesses** | Store queue with forwarding by byte; up to 8 loads on the way to a slow memory |
-| **Branch Predictor** | gshare (8,192 × 2-bit) + 1,024-entry BTB, both in block RAM, + 8-entry return address stack |
+| **Branch Predictor** | gshare (8,192 × 2-bit) + 1,024-entry BTB, both in block RAM; three tagged tables with longer history (3 × 256 entries, LUT RAM); 8-entry return address stack |
 | **Memory Interface** | Two instruction words per cycle; separate read and write port for data, any answer time |
 | **Interrupts** | Machine timer, software and external |
 | **Memory Map** | 32 KB IMEM (`0x0000_0000`), 32 KB DRAM (`0x8000_0000`), Tohost (`0x2000_0000`) |
@@ -41,6 +41,7 @@ An **RV32IMAC** core written in SystemVerilog that executes instructions out of 
 - **Out-of-order start:** an instruction starts when its operands are ready; a load, multiply or divide holds up only what needs its result
 - **Precise state:** instructions retire in program order; traps and interrupts see an exact machine state
 - **Reorder buffer instructions:** six custom instructions show the registers in flight, the occupancy and the out-of-order completions to software
+- **Branch prediction in two steps:** the block RAM predictor chooses the next address; tagged tables with histories of 6, 14 and 35 taken jumps check it and correct the fetch one cycle later
 - **Loads and stores:** misaligned ones complete in hardware, without a trap; a load takes its bytes from waiting stores
 - **Devices:** accesses to device regions happen once and in program order
 - **Counters:** `mcycle` and `minstret`, 64 bits wide
@@ -50,14 +51,32 @@ An **RV32IMAC** core written in SystemVerilog that executes instructions out of 
 
 ## Performance
 
-Measured on a Digilent Arty A7-100T at 105 MHz, code and data in on-chip block RAM, GCC 14.2.0. CoreMark uses the unmodified EEMBC sources and runs for more than 10 seconds; Dhrystone is built without inlining.
+Measured on a Digilent Arty A7-100T at OPENBOARD(clock) MHz, code and data in on-chip block RAM, GCC 14.2.0. CoreMark uses the unmodified EEMBC sources and runs for more than 10 seconds; Dhrystone is built without inlining.
 
-| Benchmark | Score | at 105 MHz |
-| :--- | :---: | :---: |
-| CoreMark, `rv32im` | **5.570 CoreMark/MHz** | 584.9 CoreMark |
-| Dhrystone 2.1 | **2.817 DMIPS/MHz** | 295.8 DMIPS |
+| Benchmark | Score | at OPENBOARD(clock) MHz | Release before, 105 MHz |
+| :--- | :---: | :---: | :---: |
+| CoreMark, `rv32im` | **OPENBOARD(coremark_mhz) CoreMark/MHz** | OPENBOARD(coremark) CoreMark | 5.570 CoreMark/MHz, 584.9 CoreMark |
+| Dhrystone 2.1 | **OPENBOARD(dhrystone_mhz) DMIPS/MHz** | OPENBOARD(dhrystone) DMIPS | 2.817 DMIPS/MHz, 295.8 DMIPS |
+
+Embench 1.0, 19 programs, **in simulation, not on the board**: on average 1.6 % (`rv32im`) and 2.0 % (`rv32imac`) fewer
+cycles than the release before. One program, `aha-mont64`, is 5.5 % slower as `rv32im`; the list is in
+[tests.md](tests.md#embench-in-simulation).
 
 Board logs and the steps to reproduce the scores: [fpga/arty_bench/](fpga/arty_bench/). Details: [tests.md](tests.md).
+
+---
+
+## Parameters of the branch prediction
+
+| Parameter | Default | Meaning |
+| :--- | :---: | :--- |
+| `TAGE_N` | 3 | Tagged tables, 0 to 3. With 0 the core is the release before, cycle for cycle |
+| `TAGE_BITS` | 7 | Index bits of each of the two banks of a table: 2 × 128 entries |
+| `TAGE_H1`, `TAGE_H2`, `TAGE_H3` | 6, 14, 35 | History lengths in taken jumps |
+| `TAGE_BIM` | 0 | 1: the 2-bit counters are read without history. Better in CoreMark, worse in Embench and Dhrystone |
+
+How it works, what was tried and where it is weak: [docs/design-notes.md](docs/design-notes.md#branch-prediction). All
+parameters of the core: [docs/design-notes.md](docs/design-notes.md#parameters).
 
 ---
 
@@ -67,11 +86,11 @@ Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg
 
 | | |
 | :--- | :---: |
-| Clock (timing met) | 105 MHz |
-| LUTs | 13,712 |
-| Registers | 6,069 |
-| DSP blocks | 4 |
-| Block RAM | 2 of 36 Kbit and 2 of 18 Kbit, for the branch predictor |
+| Clock (timing met) | OPENBOARD(clock) MHz |
+| LUTs | OPENBOARD(luts) |
+| Registers | OPENBOARD(registers) |
+| DSP blocks | OPENBOARD(dsp) |
+| Block RAM | OPENBOARD(bram), for the branch predictor |
 
 ---
 
@@ -79,12 +98,12 @@ Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg
 
 | Method | Result |
 | :--- | :--- |
-| RISC-V architecture tests (`riscv-arch-test`, Sail reference) | **145 / 145** with `mtime` every second clock; 144 / 145 with `mtime` every clock ([reason](tests.md#3-risc-v-architecture-tests)) |
-| Random programs compared with Spike, interrupts and random memory times included | 65,437,923 instructions, 0 differences |
-| Upstream `riscv-tests` | 76 / 78; the other two test triggers and memory protection |
-| Debug halts at random moments | 457,149 halts, 0 failures |
-| Planted bugs | 78, one at a time: 72 found, 6 cannot give a wrong result |
-| Regression suite | 6 / 6 scripts |
+| RISC-V architecture tests (`riscv-arch-test`, Sail reference) | **OPENTEST(archtest_mtime2)** with `mtime` every second clock; OPENTEST(archtest_mtime1) with `mtime` every clock ([reason](tests.md#3-risc-v-architecture-tests)) |
+| Random programs compared with Spike, interrupts and random memory times included | OPENTEST(spike_total) instructions, OPENTEST(spike_differences) differences |
+| Upstream `riscv-tests` | OPENTEST(riscv_tests); two of the 78 test triggers and memory protection, which this core does not have |
+| Debug halts at random moments | OPENTEST(halts) |
+| Planted bugs | 98, one at a time: OPENTEST(planted_found) found, OPENTEST(planted_harmless) cannot give a wrong result |
+| Regression suite | OPENTEST(regression) scripts |
 
 ---
 
@@ -105,6 +124,7 @@ Core only, placed and routed with AMD Vivado 2023.2 for the Artix-7 `xc7a100tcsg
 ./build.sh        # smoke test
 ./build_rob.sh    # reorder buffer: out-of-order completion, in-order commit, recovery, precise trap
 ./build_perf.sh   # cycle counts of a multiply and divide loop
+./build_predict.sh # tagged predictor tables: every kind of correction, right results
 ./build_rvfi.sh   # RVFI trace check + negative control
 ./run_debug.sh    # debug halt, register access, resume + negative control
 ./run_directed.sh # directed tests, one program per defect found
@@ -130,9 +150,9 @@ ROBX/
 │   ├── robx_regfile.sv         register file, 4 read and 2 write ports
 │   └── robx_soc.sv             SoC wrapper with IMEM/DRAM/tohost
 ├── shared/three_sipp_esr/rtl/  shared package and expansion of 16-bit instructions
-├── tb/                         testbenches (smoke, reorder buffer, debug, halt, RVFI)
+├── tb/                         testbenches (smoke, reorder buffer, prediction, debug, halt, RVFI)
 ├── sw/directed/                directed test programs
-├── programs/                   smoke, reorder buffer and benchmark programs
+├── programs/                   smoke, reorder buffer, prediction and benchmark programs
 ├── tests/                      regression baseline
 ├── verif/                      architecture tests, comparison with Spike, results
 ├── fpga/arty_bench/            benchmarks on the Arty A7-100T
