@@ -7,7 +7,8 @@
 // IO: device regions. A device read must come once, for the oldest instruction, after all older stores:
 // the ports p_dev* let cosim.cpp check that.
 // BTB_BITS and BTB_TAG: a small target buffer makes entries of different instructions collide.
-module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h0002, parameter bit IRQ_EN = 1, parameter int unsigned BTB_BITS = 9, BTB_TAG = 6) (
+// TAGE_N: tagged predictor tables of the core, 0 = off.
+module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h0002, parameter bit IRQ_EN = 1, parameter int unsigned BTB_BITS = 9, BTB_TAG = 6, parameter int unsigned TAGE_N = 3) (
   input wire clk, rst, input wire [2:0] irq,      // external, software, timer
   output wire        av, bv, atrap, aintr, awe, bwe,
   output wire [31:0] apc, ain, aval, bpc, bin, bval, apcw, bpcw, ars1v, ars2v, brs1v, brs2v,
@@ -99,7 +100,7 @@ module dut #(parameter int STALL = 0, LAT = 1, parameter bit [15:0] IO = 16'h000
   wire        fv[0:1], ftr[0:1], fit[0:1]; wire [31:0] fpcw[0:1], fr1[0:1], fr2[0:1]; wire [4:0] fa1[0:1], fa2[0:1]; wire [3:0] fwm[0:1];
   assign atrap = ftr[0], aintr = fit[0], apcw = fpcw[0], bpcw = fpcw[1], ars1 = fa1[0], ars2 = fa2[0], brs1 = fa1[1], brs2 = fa2[1];
   assign ars1v = fr1[0], ars2v = fr2[0], brs1v = fr1[1], brs2v = fr2[1], awmask = fwm[0], bwmask = fwm[1];
-  robx_core #(.RESET_PC(32'd0), .IRQ_EN(IRQ_EN), .IMEM_WAIT(STALL == 1), .IO_REGION(IO), .BTB_BITS(BTB_BITS), .BTB_TAG(BTB_TAG)) c (.clk, .rst, .imem_stall(busy), .imem_en(ien),
+  robx_core #(.TAGE_N(TAGE_N), .RESET_PC(32'd0), .IRQ_EN(IRQ_EN), .IMEM_WAIT(STALL == 1), .IO_REGION(IO), .BTB_BITS(BTB_BITS), .BTB_TAG(BTB_TAG)) c (.clk, .rst, .imem_stall(busy), .imem_en(ien),
     .imem_addr_e(ia_e), .imem_addr_o(ia_o), .imem_rdata_e(ire), .imem_rdata_o(iro),
     .dmem_raddr(ra), .dmem_re(dre), .dmem_rready(drrdy), .dmem_rsoon(soon), .dmem_rdata(dr),
     .dmem_waddr(da), .dmem_we(dwe), .dmem_be(dbe), .dmem_wdata(dw), .dmem_wready(dwrdy),
