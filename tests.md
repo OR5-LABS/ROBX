@@ -3,7 +3,7 @@
 ## 1. Summary
 
 ROBX is an out-of-order RV32IMAC core with Zicsr, Zifencei and the counters `cycle` and `instret`, in machine mode. The results belong to RTL commit `27decbe`;
-later commits change only comments in `rtl/` and `shared/`. Results marked "without tables" are those of `TAGE_N` = 0,
+later commits change comments and the ID register `marchid`, which reads zero. Results marked "without tables" are those of `TAGE_N` = 0,
 measured on RTL `eb6051c`, which has the same cycle counts.
 
 | Test | What it checks | Amount | Result | Section |
